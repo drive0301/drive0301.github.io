@@ -3,7 +3,8 @@ import { createReadStream, mkdirSync, openSync, writeSync, closeSync } from 'nod
 import path from 'node:path';
 import { chromium, firefox, expect, test, type Browser, type BrowserType, type Page } from '@playwright/test';
 
-const BASE = 'http://127.0.0.1:4174/';
+/** Set E2E_BASE_URL to run against a deployed copy, e.g. the live site. */
+const BASE = process.env.E2E_BASE_URL ?? 'http://127.0.0.1:4174/';
 const TMP = path.resolve('test-results', 'files');
 
 function makeFile(name: string, bytes: number): string {

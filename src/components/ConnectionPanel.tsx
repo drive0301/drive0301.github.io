@@ -39,13 +39,14 @@ function ConnectionMessage({ message }: { message: NonNullable<Snapshot['connect
 function ConnectionBody({ session }: { session: Snapshot }) {
   switch (session.phase) {
     case 'idle':
+    case 'joining':
+      // Same component for both phases so the join form (and any error about
+      // the pasted code) stays on screen while the invite is checked.
       return <IdleChoice />;
     case 'creating-invite':
       return <Busy text="Preparing your invite… (finding this device’s network addresses)" />;
     case 'awaiting-response':
       return <InviteFlow session={session} />;
-    case 'joining':
-      return <Busy text="Checking the invite and preparing a response…" />;
     case 'awaiting-connection':
       return <ResponseFlow session={session} />;
     case 'connecting':

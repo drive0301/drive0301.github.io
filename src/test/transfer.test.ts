@@ -130,6 +130,27 @@ describe('file transfer engine', () => {
     for (const [i, file] of files.entries()) expect(await bytesOf(b.received[i]!.blob)).toEqual(await bytesOf(file));
   });
 
+  it('does not start the next file before the receiver has finished storing the previous one', async () => {
+    // Real disk storage takes time to close a file; the next offer must not race it.
+    class SlowStorage extends MemoryStorage {
+      override async createSink() {
+        const sink = await super.createSink();
+        return {
+          ...sink,
+          finish: async () => {
+            await new Promise((r) => setTimeout(r, 50));
+            return sink.finish();
+          },
+        };
+      }
+    }
+    const { a, b } = makePair(new SlowStorage());
+    a.manager.enqueue([randomFile(70_000, 'a'), randomFile(10, 'b'), randomFile(0, 'c')]);
+    await settle(a, 3);
+    expect(a.manager.views().map((v) => v.status)).toEqual(['done', 'done', 'done']);
+    expect(b.received.map((f) => f.name)).toEqual(['a', 'b', 'c']);
+  });
+
   it('works in both directions at the same time', async () => {
     const { a, b } = makePair();
     const fa = randomFile(200_000, 'from-a.bin');

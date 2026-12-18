@@ -574,33 +574,38 @@ export class TransferManager {
 
     inc.view.status = 'verifying';
     this.events.onChange();
+    let blob: Blob;
     try {
       const root = await inc.hashes.root();
-      const ok = bytesEqual(root, fromHex(rootHex));
-      this.safeSend({ t: 'file-result', id, ok });
-      if (!ok) {
+      if (!bytesEqual(root, fromHex(rootHex))) {
+        this.safeSend({ t: 'file-result', id, ok: false });
         await this.finishIncoming(inc, 'failed', 'The file arrived damaged (SHA-256 check failed) and was discarded.');
         return;
       }
-      const blob = await inc.sink.finish();
-      if (this.incoming !== inc) {
-        await this.storage.remove(id);
-        return;
-      }
-      inc.view.verified = true;
-      this.receivedCount++;
-      this.closeIncoming(inc, 'done', null);
-      this.events.onReceived({
+      // Close the stored file before reporting success, so the sender only
+      // moves on to its next file once this side is ready for it.
+      blob = await inc.sink.finish();
+    } catch (error) {
+      this.safeSend({ t: 'file-cancel', id });
+      await this.finishIncoming(inc, 'failed', userMessage(storageError(error)));
+      return;
+    }
+    if (this.incoming !== inc) {
+      await this.storage.remove(id);
+      return;
+    }
+    inc.view.verified = true;
+    this.receivedCount++;
+    this.closeIncoming(inc, 'done', null);
+    this.safeSend({ t: 'file-result', id, ok: true });
+    this.events.onReceived({
         id,
         name: inc.view.name,
         size: inc.view.size,
         mime: inc.view.mime,
         blob,
         receivedAt: Date.now(),
-      });
-    } catch (error) {
-      await this.finishIncoming(inc, 'failed', userMessage(storageError(error)));
-    }
+    });
   }
 
   private onRemoteCancel(id: string): void {

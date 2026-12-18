@@ -24,4 +24,10 @@ export default tseslint.config(
     },
   },
   { files: ['eslint.config.js'], languageOptions: { globals: globals.node } },
+  {
+    // Test reports print diagnostics; Playwright needs an object pattern for unused fixtures.
+    files: ['e2e/**/*.ts'],
+    languageOptions: { globals: globals.node },
+    rules: { 'no-console': 'off', 'no-empty-pattern': 'off' },
+  },
 );

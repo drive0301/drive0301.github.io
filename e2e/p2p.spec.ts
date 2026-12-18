@@ -116,7 +116,13 @@ for (const [label, typeA, typeB] of pairings()) {
       b = await openPeer(typeB);
     });
 
-    test.afterEach(async () => {
+    test.afterEach(async ({}, info) => {
+      if (info.status !== info.expectedStatus) {
+        // Print both peers' view to make failures diagnosable.
+        for (const [name, peer] of [['A', a], ['B', b]] as const) {
+          console.log(`--- peer ${name} ---\n${await peer.page.locator('main').innerText()}\nconsole errors: ${peer.errors.join(' | ')}`);
+        }
+      }
       await a.browser.close();
       await b.browser.close();
     });

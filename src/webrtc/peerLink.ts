@@ -35,6 +35,14 @@ export class PeerLink {
   private opened = false;
   private connectTimer: ReturnType<typeof setTimeout> | null = null;
   private unstableTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * DTLS fingerprints taken from the exact SDP in our own code and in the
+   * validated code we received. Never read back from the RTCPeerConnection:
+   * on a fast network the channel can open before the browser has updated
+   * pc.remoteDescription, which once gave an empty list.
+   */
+  private localFingerprints: readonly string[] = [];
+  private remoteFingerprints: readonly string[] = [];
 
   private constructor(
     readonly role: Role,
@@ -83,6 +91,7 @@ export class PeerLink {
     try {
       await link.pc.setLocalDescription(await link.pc.createOffer());
       const sdp = await link.gatheredLocalSdp();
+      link.localFingerprints = extractFingerprints(sdp);
       const created = Date.now();
       const code = await encodeSignal({ v: 1, kind: 'invite', session, created, sdp });
       // The invite is valid until it expires; after that only a new invite works.
@@ -99,10 +108,12 @@ export class PeerLink {
     const invite = await decodeSignal(inviteCode, { expectedKind: 'invite' });
     const certificate = await createCertificate();
     const link = new PeerLink('answerer', invite.session, config, certificate, events, bufferLowWater);
+    link.remoteFingerprints = extractFingerprints(invite.sdp);
     try {
       await link.pc.setRemoteDescription({ type: 'offer', sdp: invite.sdp });
       await link.pc.setLocalDescription(await link.pc.createAnswer());
       const sdp = await link.gatheredLocalSdp();
+      link.localFingerprints = extractFingerprints(sdp);
       const code = await encodeSignal({ v: 1, kind: 'response', session: invite.session, created: Date.now(), sdp });
       // The other person still has to paste the response; allow the invite lifetime for that.
       link.armConnectTimer(SIGNALING.inviteLifetimeMs, 'connection-timeout', 'The other device did not connect in time. Start again with a new invite.');
@@ -121,6 +132,7 @@ export class PeerLink {
       throw new AppError('invalid-code', 'A response was already used for this invite. Create a new invite to connect again.');
     }
     const response = await decodeSignal(responseCode, { expectedKind: 'response', expectedSession: this.session });
+    this.remoteFingerprints = extractFingerprints(response.sdp);
     try {
       await this.pc.setRemoteDescription({ type: 'answer', sdp: response.sdp });
     } catch (error) {
@@ -130,11 +142,11 @@ export class PeerLink {
   }
 
   get offererFingerprints(): string[] {
-    return extractFingerprints((this.role === 'offerer' ? this.pc.localDescription : this.pc.remoteDescription)?.sdp ?? '');
+    return [...(this.role === 'offerer' ? this.localFingerprints : this.remoteFingerprints)];
   }
 
   get answererFingerprints(): string[] {
-    return extractFingerprints((this.role === 'answerer' ? this.pc.localDescription : this.pc.remoteDescription)?.sdp ?? '');
+    return [...(this.role === 'answerer' ? this.localFingerprints : this.remoteFingerprints)];
   }
 
   get isOpen(): boolean {
@@ -258,6 +270,7 @@ export class PeerLink {
 
   private armConnectTimer(ms: number, code: 'connection-timeout' | 'expired-code', message: string): void {
     this.clearConnectTimer();
+    if (this.opened) return;
     this.connectTimer = setTimeout(() => {
       if (!this.opened) this.shutdown(new AppError(code, message));
     }, ms);

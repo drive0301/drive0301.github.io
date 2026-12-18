@@ -15,8 +15,8 @@ export type RejectReason = 'too-large' | 'no-space' | 'too-many' | 'busy' | 'bad
 export type ControlMessage =
   // Peer authentication (see src/auth/authenticator.ts)
   | { t: 'auth-commit'; c: string }
-  | { t: 'auth-nonce'; n: string }
-  | { t: 'auth-reveal'; n: string }
+  | { t: 'auth-nonce'; n: string; k: string }
+  | { t: 'auth-reveal'; n: string; k: string }
   | { t: 'auth-confirm' }
   | { t: 'auth-reject' }
   // File transfer (see src/transfer/)
@@ -43,12 +43,14 @@ export type ControlType = ControlMessage['t'];
 
 const HEX32 = /^[0-9a-f]{64}$/; // 32 bytes
 const ID = /^[0-9a-f]{32}$/; // 16 bytes
+const P256_PUBLIC_KEY = /^04[0-9a-f]{128}$/; // uncompressed point, 65 bytes
 const REJECT_REASONS: readonly RejectReason[] = ['too-large', 'no-space', 'too-many', 'busy', 'bad-offer'];
 
 type FieldCheck = (value: unknown) => boolean;
 
 const isId: FieldCheck = (v) => typeof v === 'string' && ID.test(v);
 const isHex32: FieldCheck = (v) => typeof v === 'string' && HEX32.test(v);
+const isPublicKey: FieldCheck = (v) => typeof v === 'string' && P256_PUBLIC_KEY.test(v);
 const isCount: FieldCheck = (v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 const isU32: FieldCheck = (v) => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 0xffffffff;
 const isBool: FieldCheck = (v) => typeof v === 'boolean';
@@ -59,8 +61,8 @@ const isText =
 
 const SCHEMAS: Record<ControlType, Record<string, FieldCheck>> = {
   'auth-commit': { c: isHex32 },
-  'auth-nonce': { n: isHex32 },
-  'auth-reveal': { n: isHex32 },
+  'auth-nonce': { n: isHex32, k: isPublicKey },
+  'auth-reveal': { n: isHex32, k: isPublicKey },
   'auth-confirm': {},
   'auth-reject': {},
   'file-offer': {

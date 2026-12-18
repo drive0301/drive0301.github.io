@@ -25,7 +25,15 @@ A **direct connection** means packets go straight between the two devices, so ea
 
 ## What networks can see
 
-Your internet provider, Wi-Fi operator and networks along the path can see that your device exchanged UDP (or TCP) traffic with another address, and when and how much. They cannot see file names or contents: these travel only inside the encrypted channel. If that metadata matters, use a VPN or Tor-based tools; this app does not hide it.
+Your internet provider, Wi-Fi operator and networks along the path can see that your device exchanged UDP (or TCP) traffic with another address, and when and how much. They cannot see file names or contents: these travel inside two layers of encryption (DTLS, and AES-256-GCM with per-connection keys). Messages are padded to multiples of 256 bytes, which hides exact name lengths, but the total amount of traffic still shows roughly how large the transferred files are. If that metadata matters, use a VPN; this app does not hide it.
+
+## Anonymity: what this app can and can't do
+
+- **No identity anywhere:** no account, no name, no email, no phone number, no device id. Encryption keys and certificates are new for every connection, so two connections can't be linked by their keys.
+- **Nothing is kept:** codes, keys and received files live only in this tab and are deleted when it closes.
+- **But the other person sees your IP address** on a direct connection, because the files go straight to them. That is how peer-to-peer works and no setting in a static website can change it. To hide your IP address from the other person, connect both devices through a VPN, or use your own TURN server with "Relay only".
+
+Tor Browser cannot be used: it disables WebRTC.
 
 ## What this website receives
 

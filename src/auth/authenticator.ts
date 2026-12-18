@@ -1,8 +1,16 @@
-import { fromHex, toHex, bytesEqual } from '../lib/bytes';
+import { bytesEqual, fromHex, toHex } from '../lib/bytes';
 import { AppError } from '../lib/errors';
 import { randomBytes } from '../lib/random';
 import type { ControlMessage } from '../protocol/messages';
-import { deriveSafetyCode, nonceCommitment } from './safetyCode';
+import {
+  commitment,
+  deriveSafetyCode,
+  deriveSessionKeys,
+  generateEcdhKeyPair,
+  importPeerPublicKey,
+  transcriptHash,
+  type SessionKeys,
+} from './safetyCode';
 
 export type Role = 'offerer' | 'answerer';
 
@@ -21,22 +29,30 @@ export interface AuthenticatorOptions {
   onState: (state: AuthState) => void;
 }
 
+interface Ephemeral {
+  privateKey: CryptoKey;
+  publicRaw: Uint8Array<ArrayBuffer>;
+  nonce: Uint8Array<ArrayBuffer>;
+}
+
 /**
- * Message flow (all over the DTLS-encrypted DataChannel):
+ * Message flow (inside the DTLS-encrypted DataChannel):
  *
- *   answerer → offerer   auth-commit  c = H(nonceB)
- *   offerer  → answerer  auth-nonce   nonceA
- *   answerer → offerer   auth-reveal  nonceB          (offerer checks H(nonceB) = c)
- *   both derive the safety code and show it; each person compares it with the
- *   other person and presses “Codes match”, which sends auth-confirm.
+ *   answerer → offerer   auth-commit  c = H(nonceB ‖ keyB)
+ *   offerer  → answerer  auth-nonce   nonceA, keyA           (ECDH P-256 public key)
+ *   answerer → offerer   auth-reveal  nonceB, keyB           (offerer checks the commitment)
  *
+ * Both sides then derive the transcript, the 8-digit safety code and the
+ * per-direction AES-256-GCM session keys. Each person compares the code with
+ * the other person and presses “Codes match”, which sends auth-confirm.
  * File transfer stays locked until both sides have confirmed.
  */
 export class Authenticator {
   private state: AuthState = { phase: 'exchanging' };
   private step: 'await-commit' | 'await-nonce' | 'await-reveal' | 'done' = 'await-commit';
-  private ownNonce: Uint8Array<ArrayBuffer> | null = null;
+  private own: Ephemeral | null = null;
   private peerCommitment: Uint8Array | null = null;
+  private keys: SessionKeys | null = null;
   /** Serialises async handling so messages are processed strictly in order. */
   private queue: Promise<void> = Promise.resolve();
 
@@ -50,12 +66,29 @@ export class Authenticator {
     return this.state.phase === 'authenticated';
   }
 
-  async start(): Promise<void> {
+  /** Per-direction AES-GCM keys; available only once both people have confirmed the safety code. */
+  get sessionKeys(): SessionKeys | null {
+    return this.isAuthenticated ? this.keys : null;
+  }
+
+  /** Generate this side's ephemeral key. Messages that arrive meanwhile wait in the queue. */
+  start(): Promise<void> {
+    const run = this.queue.then(() => this.begin());
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async begin(): Promise<void> {
+    // Fail closed: a safety code without both certificates would not protect anything.
+    if (this.options.offererFingerprints.length === 0 || this.options.answererFingerprints.length === 0) {
+      throw new AppError('auth-failed', 'The security check could not start because connection details were missing. The connection was closed.');
+    }
+    const pair = await generateEcdhKeyPair();
+    this.own = { privateKey: pair.privateKey, publicRaw: pair.publicRaw, nonce: randomBytes(32) };
     if (this.options.role === 'answerer') {
-      this.ownNonce = randomBytes(32);
       this.step = 'await-nonce';
-      const commitment = await nonceCommitment(this.ownNonce);
-      this.options.send({ t: 'auth-commit', c: toHex(commitment) });
+      const c = await commitment(this.own.nonce, this.own.publicRaw);
+      this.options.send({ t: 'auth-commit', c: toHex(c) });
     } else {
       this.step = 'await-commit';
     }
@@ -82,40 +115,46 @@ export class Authenticator {
     this.fail(new AppError('auth-failed', 'You reported that the safety codes did not match. The connection was closed.'));
   }
 
+  /** Forget all key material (connection closed). */
+  destroy(): void {
+    this.own = null;
+    this.keys = null;
+    this.peerCommitment = null;
+  }
+
   private async process(message: ControlMessage): Promise<void> {
     if (this.state.phase === 'failed') return;
     const { role } = this.options;
+    // start() must have finished before any message is handled.
+    const own = this.own;
 
     switch (message.t) {
       case 'auth-commit': {
-        if (role !== 'offerer' || this.step !== 'await-commit') throw outOfOrder(message.t);
+        if (role !== 'offerer' || this.step !== 'await-commit' || !own) throw outOfOrder(message.t);
         this.peerCommitment = fromHex(message.c);
-        this.ownNonce = randomBytes(32);
         this.step = 'await-reveal';
-        this.options.send({ t: 'auth-nonce', n: toHex(this.ownNonce) });
+        this.options.send({ t: 'auth-nonce', n: toHex(own.nonce), k: toHex(own.publicRaw) });
         return;
       }
       case 'auth-nonce': {
-        if (role !== 'answerer' || this.step !== 'await-nonce' || !this.ownNonce) throw outOfOrder(message.t);
-        const ownNonce = this.ownNonce;
+        if (role !== 'answerer' || this.step !== 'await-nonce' || !own) throw outOfOrder(message.t);
         this.step = 'done';
-        this.options.send({ t: 'auth-reveal', n: toHex(ownNonce) });
-        await this.showCode(fromHex(message.n), ownNonce);
+        this.options.send({ t: 'auth-reveal', n: toHex(own.nonce), k: toHex(own.publicRaw) });
+        await this.finish(fromHex(message.n), own.nonce, fromHex(message.k), own.publicRaw, message.k);
         return;
       }
       case 'auth-reveal': {
-        if (role !== 'offerer' || this.step !== 'await-reveal' || !this.ownNonce || !this.peerCommitment) {
-          throw outOfOrder(message.t);
-        }
+        if (role !== 'offerer' || this.step !== 'await-reveal' || !own || !this.peerCommitment) throw outOfOrder(message.t);
         const answererNonce = fromHex(message.n);
-        const expected = await nonceCommitment(answererNonce);
+        const answererKey = fromHex(message.k);
+        const expected = await commitment(answererNonce, answererKey);
         if (!bytesEqual(expected, this.peerCommitment)) {
           const error = new AppError('auth-failed', 'The other device failed the security check. The connection was closed.');
           this.fail(error);
           throw error;
         }
         this.step = 'done';
-        await this.showCode(this.ownNonce, answererNonce);
+        await this.finish(own.nonce, answererNonce, own.publicRaw, answererKey, message.k);
         return;
       }
       case 'auth-confirm': {
@@ -132,16 +171,34 @@ export class Authenticator {
     }
   }
 
-  private async showCode(offererNonce: Uint8Array, answererNonce: Uint8Array): Promise<void> {
-    const safetyCode = await deriveSafetyCode({
+  private async finish(
+    offererNonce: Uint8Array,
+    answererNonce: Uint8Array,
+    offererKey: Uint8Array,
+    answererKey: Uint8Array,
+    peerKeyHex: string,
+  ): Promise<void> {
+    const own = this.own;
+    if (!own) throw outOfOrder('finish');
+    let peerPublic: CryptoKey;
+    try {
+      peerPublic = await importPeerPublicKey(fromHex(peerKeyHex));
+    } catch (error) {
+      throw new AppError('protocol-violation', 'The other device sent an invalid encryption key. The connection was closed.', { cause: error });
+    }
+    const transcript = await transcriptHash({
       session: this.options.session,
       offererFingerprints: this.options.offererFingerprints,
       answererFingerprints: this.options.answererFingerprints,
       offererNonce,
       answererNonce,
+      offererPublicKey: offererKey,
+      answererPublicKey: answererKey,
     });
-    // Nonces are no longer needed; drop references so they can be collected.
-    this.ownNonce = null;
+    this.keys = await deriveSessionKeys(this.options.role, own.privateKey, peerPublic, transcript);
+    const safetyCode = await deriveSafetyCode(transcript);
+    // The private key and nonces have done their job; drop them.
+    this.own = null;
     this.peerCommitment = null;
     this.update({ phase: 'compare', safetyCode, localConfirmed: false, remoteConfirmed: false });
   }
@@ -155,8 +212,7 @@ export class Authenticator {
   }
 
   private fail(error: AppError): void {
-    this.ownNonce = null;
-    this.peerCommitment = null;
+    this.destroy();
     this.update({ phase: 'failed', error });
   }
 }

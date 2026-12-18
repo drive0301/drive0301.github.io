@@ -4,7 +4,10 @@
 
 | Threat | Defence |
 |---|---|
-| Eavesdropping on the network | WebRTC DTLS encrypts all DataChannel traffic. A fresh ECDSA P-256 certificate is made for every connection. |
+| Eavesdropping on the network | Two layers of encryption. WebRTC DTLS encrypts all DataChannel traffic with a fresh ECDSA P-256 certificate per connection. Inside it, every message after the safety check is sealed again with AES-256-GCM using keys from a separate ECDH exchange (below). |
+| A weakness in the browser's DTLS | The inner AES-256-GCM layer keeps file names and contents unreadable even if DTLS were broken. |
+| Traffic analysis of file names and message sizes | Every sealed message is padded to a multiple of 256 bytes. |
+| Recording traffic now and stealing keys later | Forward secrecy: both layers use ephemeral keys made for one connection and deleted when it ends. Nothing long-term exists to steal. |
 | Someone tampers with the codes while they are copied (man in the middle) | **Safety-code check** (below). Transfers stay locked until both people confirm. |
 | Someone else answers an invite | Each invite has a random 256-bit session id and accepts one response. Even then, a stranger who answers shows a different safety code, which the inviter will not confirm. |
 | Malformed or malicious codes | Strict validation with size caps; see [SIGNALING.md](SIGNALING.md). |
@@ -21,26 +24,36 @@ DTLS proves that you are talking to the holder of the certificate whose fingerpr
 The app therefore runs a short-authentication-string protocol over the DTLS channel (`src/auth/`):
 
 ```
-answerer → offerer   auth-commit  c = SHA-256(label ‖ nonceB)
-offerer  → answerer  auth-nonce   nonceA                      (32 random bytes)
-answerer → offerer   auth-reveal  nonceB                      (offerer checks the commitment)
+answerer → offerer   auth-commit  c = SHA-256(label ‖ nonceB ‖ keyB)
+offerer  → answerer  auth-nonce   nonceA, keyA        (32 random bytes, ECDH P-256 public key)
+answerer → offerer   auth-reveal  nonceB, keyB        (offerer checks the commitment)
 
-safety code = first 48 bits of SHA-256(label ‖ session id ‖ offerer DTLS fingerprints
-              ‖ answerer DTLS fingerprints ‖ nonceA ‖ nonceB)  mod 10^8   → "1234 5678"
+transcript  = SHA-256(label ‖ session id ‖ offerer DTLS fingerprints ‖ answerer DTLS fingerprints
+                      ‖ nonceA ‖ nonceB ‖ keyA ‖ keyB)
+safety code = first 48 bits of SHA-256(label ‖ transcript)  mod 10^8   → "1234 5678"
 ```
 
-(All fields are length-prefixed.)
+(All fields are length-prefixed. keyA and keyB are fresh ECDH P-256 keys made for this connection only.)
 
 - **Bound to the real connection:** the browser aborts DTLS if the peer's certificate does not match the fingerprint in the SDP. So the fingerprints in the code are the ones actually protecting the channel.
-- **A man in the middle gets two different codes:** each half of the split connection has different fingerprints and nonces.
+- **A man in the middle gets two different codes:** each half of the split connection has different fingerprints, nonces and ECDH keys. This holds even for an attacker who could somehow relay DTLS untouched and only swap the ECDH keys: the keys are in the transcript, so the codes differ.
 - **The attacker can't grind a match:** the answerer commits to its nonce before it sees the offerer's. In every half-connection, one of the two nonces that set the code is random and fixed in advance from the attacker's point of view. One attempt succeeds with probability 10⁻⁸, and each failed attempt is visible to the users.
 - This is the commit-then-reveal idea used by ZRTP and Bluetooth numeric comparison. Only standard SHA-256 is used. No new cryptographic primitives.
 
 **The people must compare the code over a different channel** from the one used for the codes: a phone or video call, or in person. The UI says so. Pressing **Codes match** sends `auth-confirm`. File messages and binary frames that arrive before *both* confirmations are a protocol violation and close the connection. **They don't match** sends `auth-reject` and closes both sides.
 
-### Why there is no extra file encryption layer
+## Second encryption layer (inside DTLS)
 
-With the fingerprints authenticated as above, DTLS already gives end-to-end authenticated encryption between the two browsers. A TURN relay, if used, sees ciphertext only. A second AES-GCM layer would add complexity and key-handling risk and protect against nothing more. If one is ever added, it must use Web Crypto AES-GCM with keys derived (HKDF) from an authenticated exchange.
+`src/auth/safetyCode.ts`, `src/auth/secureChannel.ts`. Only standard Web Crypto primitives are used: ECDH P-256, HKDF-SHA-256 and AES-256-GCM. No home-made cryptography.
+
+- **Keys:** each side makes a new ECDH P-256 key pair for every connection; the private key is non-extractable. The shared secret goes through HKDF-SHA-256 with the transcript hash as salt, giving two AES-256-GCM keys: one for offerer→answerer, one for answerer→offerer. The keys are non-extractable and only released once **both** people have confirmed the safety code. Because the transcript is what the safety code checks, matching codes prove both sides hold the same keys.
+- **What is sealed:** after the safety check, everything in both directions: file offers (names, sizes, hashes), acknowledgements, cancels and every file chunk. Only the safety-check messages themselves and the final `bye` stay DTLS-only, and they carry no file information.
+- **Message format:** `AES-256-GCM(kind ‖ length ‖ data ‖ zero padding)` with a 128-bit tag. Padding rounds every message up to a multiple of 256 bytes, so exact file-name lengths are not visible from message sizes. (Total transfer volume still shows roughly how big a file is.)
+- **Nonces:** 96 bits = 32 zero bits ‖ 64-bit message counter, per direction. The DataChannel is ordered and reliable, so both sides count in step; a nonce is never reused under one key. A dropped, replayed, reordered, reflected or altered message fails the GCM check and closes the connection at once.
+- **Ordering:** encryption runs in parallel, but sealed messages are handed to the DataChannel strictly in counter order, and incoming messages are decrypted and handled one at a time in arrival order.
+- **Before the check:** binary data or file messages arriving before both confirmations close the connection; so does any unencrypted file message after it.
+- **Forward secrecy:** the ECDH private keys and nonces are dropped as soon as the keys are derived, and the session keys are destroyed on disconnect. A later compromise of either device does not reveal past transfers.
+- **Cost:** about 0.4% extra bytes on 64 KiB chunks. Speed is limited by the network, not by AES-GCM, which browsers run in hardware.
 
 ## File integrity
 
@@ -59,10 +72,10 @@ All limits are in [`src/config.ts`](../src/config.ts).
 
 ## Credentials and cleanup
 
-- Invite and response codes, nonces and the safety code exist only in memory. They are removed from the UI and from state once the channel opens or the attempt ends. They are never written to storage or logs.
+- Invite and response codes, nonces, ECDH keys, session keys and the safety code exist only in memory. They are removed from the UI and from state once the channel opens or the attempt ends. They are never written to storage or logs.
 - TURN usernames and passwords are never saved. Only "use public STUN" and a custom server URL are stored, in `localStorage`.
 - Error messages shown to users never contain SDP, codes, nonces or stack traces. Technical causes go to the developer console only as `cause` objects.
-- On disconnect: `bye` is sent, the DataChannel and `RTCPeerConnection` are closed, and active transfers are failed and their partial files deleted.
+- On disconnect: `bye` is sent, the session keys are destroyed, the DataChannel and `RTCPeerConnection` are closed, and active transfers are failed and their partial files deleted.
 - Each tab keeps its OPFS folder under a Web Lock. Closing the tab deletes the folder; if the tab crashed, the next visit deletes folders whose lock is no longer held. Download blob URLs are revoked after 60 seconds.
 - The repository and the GitHub Actions workflow contain no secrets.
 

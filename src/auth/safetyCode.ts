@@ -3,29 +3,34 @@ import { concatBytes, utf8 } from '../lib/bytes';
 import { sha256 } from '../lib/hash';
 
 /**
- * Safety-code derivation (short authentication string).
+ * Safety code and session keys.
  *
  * WebRTC encrypts everything with DTLS, but DTLS alone only proves that you
  * are talking to *whoever produced the SDP you pasted*. If someone tampered
- * with the codes while they were being copied between devices, they could
- * sit in the middle with their own DTLS certificates.
+ * with the codes while they were being passed along, they could sit in the
+ * middle with their own DTLS certificates.
  *
- * To detect that, both browsers derive a short code from
- *   - the session id,
- *   - both sides' DTLS certificate fingerprints, and
- *   - two random nonces exchanged with a commit-then-reveal step,
- * and the two people compare the code through a separate channel (voice
- * call or in person). A man in the middle would hold two different DTLS
- * connections with different fingerprints, so the codes would differ.
+ * So, inside the DTLS channel, the two browsers also run an ephemeral ECDH
+ * (P-256) key exchange and swap random nonces with commit-then-reveal. Every
+ * value that defines the connection goes into one transcript hash:
+ *   session id ‖ both DTLS fingerprints ‖ both nonces ‖ both ECDH public keys
  *
- * The commitment (the answerer commits to its nonce before seeing the
- * offerer's nonce) stops an attacker from trying many nonces until the two
- * codes happen to match. This is the same idea used by ZRTP and Bluetooth
- * "numeric comparison" pairing; only standard SHA-256 is used.
+ * - The 8-digit safety code is taken from the transcript. People compare it by
+ *   voice; a man in the middle would have two different transcripts, so the
+ *   two screens would show different codes.
+ * - The AES-256-GCM keys for the second encryption layer come from the ECDH
+ *   shared secret, with the transcript as HKDF salt. A matching safety code
+ *   therefore also proves that both sides hold the same keys.
+ *
+ * The answerer commits to its nonce and public key before it sees the
+ * offerer's, so an attacker cannot try many values until the codes collide.
+ * This is the same idea as ZRTP and Bluetooth "numeric comparison" pairing.
+ * Only standard primitives are used (ECDH P-256, SHA-256, HKDF, AES-GCM).
  */
 
-const COMMIT_LABEL = 'p2p-drive/v1/nonce-commitment';
-const CODE_LABEL = 'p2p-drive/v1/safety-code';
+const COMMIT_LABEL = 'p2p-drive/v2/commitment';
+const TRANSCRIPT_LABEL = 'p2p-drive/v2/transcript';
+const CODE_LABEL = 'p2p-drive/v2/safety-code';
 
 /** Length-prefixed encoding so no two different field lists hash the same bytes. */
 function encodeFields(fields: Uint8Array[]): Uint8Array<ArrayBuffer> {
@@ -38,34 +43,90 @@ function encodeFields(fields: Uint8Array[]): Uint8Array<ArrayBuffer> {
   return concatBytes(...parts);
 }
 
-export async function nonceCommitment(nonce: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
-  return sha256(encodeFields([utf8(COMMIT_LABEL), nonce]));
+/** Commitment to the answerer's nonce and ECDH public key. */
+export async function commitment(nonce: Uint8Array, publicKey: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
+  return sha256(encodeFields([utf8(COMMIT_LABEL), nonce, publicKey]));
 }
 
-export interface SafetyCodeInput {
+export interface TranscriptInput {
   session: string;
   offererFingerprints: readonly string[];
   answererFingerprints: readonly string[];
   offererNonce: Uint8Array;
   answererNonce: Uint8Array;
+  offererPublicKey: Uint8Array;
+  answererPublicKey: Uint8Array;
 }
 
-export async function deriveSafetyCode(input: SafetyCodeInput): Promise<string> {
-  const digest = await sha256(
+export async function transcriptHash(input: TranscriptInput): Promise<Uint8Array<ArrayBuffer>> {
+  return sha256(
     encodeFields([
-      utf8(CODE_LABEL),
+      utf8(TRANSCRIPT_LABEL),
       utf8(input.session),
       utf8(input.offererFingerprints.join(',')),
       utf8(input.answererFingerprints.join(',')),
       input.offererNonce,
       input.answererNonce,
+      input.offererPublicKey,
+      input.answererPublicKey,
     ]),
   );
+}
+
+export async function deriveSafetyCode(transcript: Uint8Array): Promise<string> {
+  const digest = await sha256(encodeFields([utf8(CODE_LABEL), transcript]));
   // 48 bits reduced to 8 decimal digits: the modulo bias is below 2^-20.
   let value = 0;
   for (let i = 0; i < 6; i++) value = value * 256 + digest[i]!;
   const digits = AUTH.safetyCodeDigits;
   return (value % 10 ** digits).toString().padStart(digits, '0');
+}
+
+export interface SessionKeys {
+  /** Encrypts what this side sends. */
+  send: CryptoKey;
+  /** Decrypts what this side receives. */
+  receive: CryptoKey;
+}
+
+/**
+ * Two AES-256-GCM keys, one per direction, from the ECDH shared secret.
+ * Separate keys per direction mean the two sides' message counters can never
+ * produce the same (key, nonce) pair.
+ */
+export async function deriveSessionKeys(
+  role: 'offerer' | 'answerer',
+  ownPrivateKey: CryptoKey,
+  peerPublicKey: CryptoKey,
+  transcript: Uint8Array<ArrayBuffer>,
+): Promise<SessionKeys> {
+  const shared = await crypto.subtle.deriveBits({ name: 'ECDH', public: peerPublicKey }, ownPrivateKey, 256);
+  const master = await crypto.subtle.importKey('raw', shared, 'HKDF', false, ['deriveKey']);
+  const derive = (info: string) =>
+    crypto.subtle.deriveKey(
+      { name: 'HKDF', hash: 'SHA-256', salt: transcript, info: utf8(info) },
+      master,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt'],
+    );
+  const offererToAnswerer = await derive('p2p-drive/v2/offerer-to-answerer');
+  const answererToOfferer = await derive('p2p-drive/v2/answerer-to-offerer');
+  return role === 'offerer'
+    ? { send: offererToAnswerer, receive: answererToOfferer }
+    : { send: answererToOfferer, receive: offererToAnswerer };
+}
+
+/** Fresh ephemeral ECDH key pair. The private key can never be exported. */
+export async function generateEcdhKeyPair(): Promise<{ privateKey: CryptoKey; publicKey: CryptoKey; publicRaw: Uint8Array<ArrayBuffer> }> {
+  const pair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+  const publicRaw = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
+  return { privateKey: pair.privateKey, publicKey: pair.publicKey, publicRaw };
+}
+
+/** Import and validate the peer's public key (Web Crypto rejects points that are not on the curve). */
+export async function importPeerPublicKey(raw: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
+  return crypto.subtle.importKey('raw', raw, { name: 'ECDH', namedCurve: 'P-256' }, true, []);
 }
 
 /** "12345678" → "1234 5678" for easier reading aloud. */

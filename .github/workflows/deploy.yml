@@ -31,8 +31,15 @@ jobs:
       - name: Unit tests
         run: npm test
       - name: Build for GitHub Pages
-        # Project pages are served from https://<user>.github.io/<repository>/
-        run: npx vite build --base "/${{ github.event.repository.name }}/"
+        # A repository named <owner>.github.io is served at the site root;
+        # any other repository at https://<owner>.github.io/<repository>/
+        env:
+          REPO: ${{ github.event.repository.name }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          if [ "${REPO,,}" = "${OWNER,,}.github.io" ]; then BASE="/"; else BASE="/$REPO/"; fi
+          echo "Base path: $BASE"
+          npx vite build --base "$BASE"
       - name: Check the built page carries the Content Security Policy
         run: grep -q 'http-equiv="Content-Security-Policy"' dist/index.html
       - uses: actions/upload-pages-artifact@v3

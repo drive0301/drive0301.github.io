@@ -9,13 +9,13 @@ The repository only stores source code. The workflow in `.github/workflows/deplo
 3. Under **Settings → Pages**, tick **Enforce HTTPS** (it is on by default for `github.io`). WebRTC and Web Crypto only work over HTTPS.
 4. Push to `main`, or run the workflow by hand from the **Actions** tab.
 
-The site will be at `https://<your-user>.github.io/<repository>/`.
+The site will be at `https://<owner>.github.io/<repository>/`. If the repository is named exactly `<owner>.github.io`, it is served at the root instead: `https://<owner>.github.io/`.
 
 ## What the workflow does
 
 1. `npm ci`
 2. type check, lint, unit tests. Any failure stops the deploy.
-3. `vite build --base "/<repository>/"`, so asset URLs match the project-site path.
+3. `vite build` with base `/<repository>/`, or `/` when the repository is named `<owner>.github.io`, so asset URLs match the site path.
 4. Checks that the built `index.html` contains the Content Security Policy.
 5. Uploads `dist/` and deploys it with `actions/deploy-pages`. Only this job has `pages: write` and `id-token: write`.
 

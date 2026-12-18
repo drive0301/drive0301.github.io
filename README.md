@@ -2,7 +2,7 @@
 
 Send files straight from one browser to another. No accounts, no uploads, no cloud storage.
 
-**Live app:** https://khairullah-ibrahim-khail.github.io/p2p/
+**Live app:** https://drive0301.github.io/
 
 Files travel over an encrypted WebRTC DataChannel between the two browsers. The website is static (GitHub Pages) and never sees your files.
 
@@ -22,7 +22,8 @@ By default the app talks to **no servers at all**, which works when both devices
 - Chunked streaming: large files are read from disk piece by piece and written into the browser's private storage, never held whole in memory
 - Live progress, speed and time remaining; cancel from either side
 - SHA-256 integrity check on every file
-- Peer authentication with a commit-then-reveal safety code bound to the DTLS fingerprints
+- Peer authentication with a commit-then-reveal safety code bound to the DTLS fingerprints and an ECDH key exchange
+- Two layers of encryption: DTLS, plus AES-256-GCM on every message (names, chunks, control) with per-connection keys, forward secrecy and padding
 - Strict validation of codes and protocol messages, plus size, rate and storage limits
 - Connection status that never claims a connection before it exists; shows direct vs relayed route and DTLS details
 - Session history; nothing kept after the page closes

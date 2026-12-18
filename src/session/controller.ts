@@ -1,5 +1,7 @@
 import { AUTH, TRANSFER } from '../config';
 import { Authenticator, type AuthState } from '../auth/authenticator';
+import { MESSAGE_KIND, SEAL_OVERHEAD_BYTES, SecureChannel, type MessageKind } from '../auth/secureChannel';
+import { utf8 } from '../lib/bytes';
 import { AppError, userMessage } from '../lib/errors';
 import { randomId } from '../lib/random';
 import { MessageRateLimiter, parseControlMessage, serializeControlMessage, type ControlMessage } from '../protocol/messages';
@@ -58,6 +60,14 @@ export class SessionController {
   private readonly listeners = new Set<() => void>();
   private link: PeerLink | null = null;
   private authenticator: Authenticator | null = null;
+  /** AES-256-GCM layer inside DTLS; exists only after both people confirmed the safety code. */
+  private channel: SecureChannel | null = null;
+  /** Every incoming message is handled strictly in arrival order through this chain. */
+  private inbound: Promise<void> = Promise.resolve();
+  /** Sealed messages leave strictly in the order they were sealed through this chain. */
+  private outbound: Promise<void> = Promise.resolve();
+  /** Plaintext bytes sealed but not yet handed to the DataChannel. */
+  private pendingOutBytes = 0;
   private manager: TransferManager | null = null;
   private storage: IncomingStorage | null = null;
   private storageReady: Promise<IncomingStorage> | null = null;
@@ -97,6 +107,11 @@ export class SessionController {
   };
 
   getSnapshot = (): Snapshot => this.snapshot;
+
+  /** Read the phase fresh (it can change while an async step is waiting). */
+  private currentPhase(): Phase {
+    return this.snapshot.phase;
+  }
 
   private set(patch: Partial<Snapshot>, immediate = true): void {
     this.snapshot = { ...this.snapshot, ...patch };
@@ -195,7 +210,9 @@ export class SessionController {
     if (this.snapshot.phase !== 'awaiting-response' || !link) return null;
     try {
       await link.applyResponse(code);
-      if (this.link !== link) return null;
+      // On a fast network the channel can open (phase 'verifying') before this
+      // line runs; never move the screen back to 'connecting' in that case.
+      if (this.link !== link || this.currentPhase() !== 'awaiting-response') return null;
       // The invite has done its job; drop it from the UI and memory.
       this.set({ phase: 'connecting', inviteCode: null, inviteExpiresAt: null });
       return null;
@@ -258,15 +275,10 @@ export class SessionController {
         if (current()) this.onChannelOpen();
       },
       onText: (text: string) => {
-        if (current()) this.onText(text);
+        if (current()) this.receive(generation, () => this.onText(text));
       },
       onBinary: (buffer: ArrayBuffer) => {
-        if (!current()) return;
-        if (!this.manager || !this.authenticator?.isAuthenticated) {
-          this.protocolFailure(new AppError('protocol-violation', 'The other device sent file data before the safety check. The connection was closed.'));
-          return;
-        }
-        this.manager.handleBinary(buffer);
+        if (current()) this.receive(generation, () => this.onSealed(buffer));
       },
       onDrain: () => {
         if (current()) this.manager?.notifyDrain();
@@ -290,8 +302,8 @@ export class SessionController {
       session: link.session,
       offererFingerprints: link.offererFingerprints,
       answererFingerprints: link.answererFingerprints,
-      send: (message) => this.send(message),
-      onState: (state) => this.onAuthState(state),
+      send: (message) => this.sendPlain(message),
+      onState: (state) => this.onAuthState(state, authenticator),
     });
     this.authenticator = authenticator;
     // The codes are spent; remove them from memory and the screen.
@@ -305,7 +317,8 @@ export class SessionController {
     this.startStatsPolling();
   }
 
-  private onAuthState(state: AuthState): void {
+  private onAuthState(state: AuthState, authenticator: Authenticator): void {
+    if (this.authenticator !== authenticator) return;
     if (state.phase === 'failed') {
       this.set({ auth: state });
       this.disconnect({ kind: 'error', text: state.error.message }, false);
@@ -318,13 +331,20 @@ export class SessionController {
     if (state.phase === 'authenticated' && !this.manager) {
       const link = this.link;
       const storage = this.storage;
-      if (!link || !storage) return;
+      const keys = authenticator.sessionKeys;
+      if (!link || !storage || !keys) {
+        this.protocolFailure(new AppError('internal', 'The secure channel could not be set up. The connection was closed.'));
+        return;
+      }
+      // From here on every message in both directions is sealed with the session keys.
+      this.channel = new SecureChannel(keys.send, keys.receive);
+      authenticator.destroy();
       this.manager = new TransferManager(
         {
-          sendControl: (message) => this.send(message),
-          sendBinary: (frame) => link.sendBinary(frame),
-          bufferedAmount: () => link.bufferedAmount,
-          maxMessageBytes: link.maxMessageBytes,
+          sendControl: (message) => this.sendSealed(MESSAGE_KIND.control, utf8(serializeControlMessage(message))),
+          sendBinary: (frame) => this.sendSealed(MESSAGE_KIND.frame, frame),
+          bufferedAmount: () => link.bufferedAmount + this.pendingOutBytes,
+          maxMessageBytes: link.maxMessageBytes - SEAL_OVERHEAD_BYTES,
         },
         storage,
         {
@@ -339,34 +359,90 @@ export class SessionController {
     this.set({ auth: state });
   }
 
-  private onText(text: string): void {
-    let message: ControlMessage;
-    try {
-      this.limiter.check();
-      message = parseControlMessage(text);
-    } catch (error) {
-      this.protocolFailure(error);
-      return;
-    }
+  /** Queue an incoming message so that messages are handled one at a time, in order. */
+  private receive(generation: number, handler: () => Promise<void> | void): void {
+    this.inbound = this.inbound
+      .then(async () => {
+        if (generation === this.generation) await handler();
+      })
+      .catch((error: unknown) => {
+        if (generation === this.generation) this.protocolFailure(error);
+      });
+  }
+
+  /** Plain (DTLS-only) text: the safety-code exchange before authentication, and “bye”. */
+  private async onText(text: string): Promise<void> {
+    this.limiter.check();
+    const message = parseControlMessage(text);
 
     if (message.t === 'bye') {
       this.disconnect({ kind: 'info', text: 'The other person ended the connection.' }, false);
       return;
     }
-    if (message.t.startsWith('auth-')) {
-      this.authenticator?.handle(message).catch((error: unknown) => this.protocolFailure(error));
-      return;
+    if (this.channel) {
+      throw new AppError('protocol-violation', 'The other device sent an unencrypted message after the safety check. The connection was closed.');
     }
-    // Everything else is file transfer, which requires completed authentication.
-    if (!this.manager || !this.authenticator?.isAuthenticated) {
-      this.protocolFailure(new AppError('protocol-violation', 'The other device tried to transfer files before the safety check. The connection was closed.'));
-      return;
+    if (!message.t.startsWith('auth-') || !this.authenticator) {
+      throw new AppError('protocol-violation', 'The other device tried to transfer files before the safety check. The connection was closed.');
     }
-    this.manager.handleControl(message);
+    await this.authenticator.handle(message);
   }
 
-  private send(message: ControlMessage): void {
+  /** Sealed binary message: allowed only after authentication. */
+  private async onSealed(buffer: ArrayBuffer): Promise<void> {
+    const channel = this.channel;
+    const manager = this.manager;
+    if (!channel || !manager) {
+      throw new AppError('protocol-violation', 'The other device sent file data before the safety check. The connection was closed.');
+    }
+    if (buffer.byteLength > MAX_SEALED_MESSAGE_BYTES) {
+      throw new AppError('protocol-violation', 'The other device sent a message that is too large. The connection was closed.');
+    }
+    const { kind, data } = await channel.open(buffer);
+    if (kind === MESSAGE_KIND.frame) {
+      manager.handleBinary(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+      return;
+    }
+    this.limiter.check();
+    const message = parseControlMessage(new TextDecoder('utf-8', { fatal: true }).decode(data));
+    if (message.t === 'bye') {
+      this.disconnect({ kind: 'info', text: 'The other person ended the connection.' }, false);
+      return;
+    }
+    if (!message.t.startsWith('file-')) {
+      throw new AppError('protocol-violation', 'The other device sent an unexpected message. The connection was closed.');
+    }
+    manager.handleControl(message);
+  }
+
+  private sendPlain(message: ControlMessage): void {
     this.link?.sendText(serializeControlMessage(message));
+  }
+
+  /**
+   * Seal and send. Encryption runs in parallel, but messages are handed to the
+   * DataChannel strictly in the order they were sealed (the nonce counter
+   * depends on it).
+   */
+  private sendSealed(kind: MessageKind, data: Uint8Array): void {
+    const channel = this.channel;
+    const link = this.link;
+    if (!channel || !link) throw new AppError('disconnected', 'The connection was lost.');
+    const generation = this.generation;
+    const size = data.byteLength;
+    const sealed = channel.seal(kind, data);
+    this.pendingOutBytes += size;
+    this.outbound = this.outbound
+      .then(async () => {
+        const message = await sealed;
+        if (generation !== this.generation) return;
+        this.pendingOutBytes -= size;
+        link.sendBinary(message);
+        if (this.pendingOutBytes === 0 && link.bufferedAmount <= TRANSFER.bufferLowWaterBytes) this.manager?.notifyDrain();
+      })
+      .catch((error: unknown) => {
+        if (generation === this.generation) this.protocolFailure(error);
+      });
   }
 
   private protocolFailure(error: unknown): void {
@@ -403,7 +479,14 @@ export class SessionController {
       this.pastTransfers = this.allTransfers();
       this.manager = null;
     }
+    this.authenticator?.destroy();
     this.authenticator = null;
+    // Forget the session keys. Anything still queued is dropped by the generation check.
+    this.channel?.destroy();
+    this.channel = null;
+    this.inbound = Promise.resolve();
+    this.outbound = Promise.resolve();
+    this.pendingOutBytes = 0;
     this.resetToIdle(message);
   }
 
@@ -506,6 +589,9 @@ export class SessionController {
     this.set({ transfers: this.allTransfers() }, immediate);
   }
 }
+
+/** Largest sealed message accepted: the 256 KiB DataChannel cap plus sealing overhead. */
+const MAX_SEALED_MESSAGE_BYTES = 256 * 1024 + SEAL_OVERHEAD_BYTES;
 
 function isSupportedBrowser(): boolean {
   return (

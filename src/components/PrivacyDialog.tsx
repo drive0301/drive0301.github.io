@@ -7,8 +7,13 @@ export function PrivacyDialog({ open, onClose }: { open: boolean; onClose: () =>
       <div className="prose">
         <h3>What this app does</h3>
         <p>
-          Files travel directly between the two browsers over an encrypted WebRTC connection (DTLS). They are never uploaded to this
-          website, to GitHub, or to any storage service. No accounts, no analytics, no tracking.
+          Files travel directly between the two browsers. They are never uploaded to this website, to GitHub, or to any storage
+          service. No accounts, no analytics, no tracking.
+        </p>
+        <p>
+          Everything is encrypted twice. WebRTC encrypts the connection (DTLS). Inside that, after you both confirm the safety code,
+          every file name, file piece and message is sealed again with AES-256-GCM, using keys made fresh for this connection and
+          deleted when it ends. Messages are padded so their exact sizes are hidden.
         </p>
 
         <h3>What the codes contain</h3>

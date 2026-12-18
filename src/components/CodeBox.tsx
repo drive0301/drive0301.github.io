@@ -54,10 +54,7 @@ export function PasteBox({
   placeholder,
   buttonLabel,
   busy,
-  busyText,
   error,
-  hint,
-  singleLine = false,
   onSubmit,
   testId,
 }: {
@@ -65,10 +62,7 @@ export function PasteBox({
   placeholder: string;
   buttonLabel: string;
   busy: boolean;
-  busyText?: string | undefined;
   error: string | null;
-  hint?: string | undefined;
-  singleLine?: boolean;
   onSubmit: (code: string) => void;
   testId: string;
 }) {
@@ -86,38 +80,19 @@ export function PasteBox({
       <label className="field-label" htmlFor={id}>
         {label}
       </label>
-      {singleLine ? (
-        <input
-          id={id}
-          className="code-input"
-          value={value}
-          spellCheck={false}
-          autoComplete="off"
-          autoCapitalize="characters"
-          autoCorrect="off"
-          placeholder={placeholder}
-          aria-invalid={error ? true : undefined}
-          aria-describedby={error ? errorId : undefined}
-          data-testid={testId}
-          disabled={busy}
-          onChange={(e) => setValue(e.target.value)}
-        />
-      ) : (
-        <textarea
-          id={id}
-          className="code-text"
-          value={value}
-          rows={4}
-          spellCheck={false}
-          autoComplete="off"
-          placeholder={placeholder}
-          aria-invalid={error ? true : undefined}
-          aria-describedby={error ? errorId : undefined}
-          data-testid={testId}
-          onChange={(e) => setValue(e.target.value)}
-        />
-      )}
-      {hint && <p className="small muted">{hint}</p>}
+      <textarea
+        id={id}
+        className="code-text"
+        value={value}
+        rows={4}
+        spellCheck={false}
+        autoComplete="off"
+        placeholder={placeholder}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? errorId : undefined}
+        data-testid={testId}
+        onChange={(e) => setValue(e.target.value)}
+      />
       {error && (
         <p className="inline-error" id={errorId} role="alert">
           {error}
@@ -128,7 +103,6 @@ export function PasteBox({
           {busy && <span className="spinner" aria-hidden="true" />}
           {buttonLabel}
         </button>
-        {busy && busyText && <span className="small muted">{busyText}</span>}
       </div>
     </form>
   );

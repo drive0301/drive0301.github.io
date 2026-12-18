@@ -13,17 +13,6 @@ The invite and response codes contain:
 
 Anyone who sees a code (for example, the chat service you pasted it into) can read these details. No file data is ever in a code.
 
-## The short-code server
-
-When you use a short code, both browsers talk to the rendezvous server (hosted on Deno Deploy) for a few seconds.
-
-- **It receives:** your IP address (any website gets it from every request), a room id derived from the code, and the encrypted invite or response.
-- **It cannot read:** the short code, the connection details, or anything about your files. Files never go through it.
-- **It keeps:** the encrypted data until it is collected, and at most 15 minutes. For rate limiting it stores a salted hash of your IP address for about two minutes. Nothing is logged by the app.
-- **Its host:** Deno, the hosting company, may keep its own standard request logs, as every hosting provider does.
-
-If you don't want to contact this server at all, use the long codes (under "Use a long code instead").
-
 ## Who can see your IP address
 
 | Setting | The other person sees | Google sees | Your TURN server sees |

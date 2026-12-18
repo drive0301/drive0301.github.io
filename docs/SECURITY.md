@@ -6,8 +6,6 @@
 |---|---|
 | Eavesdropping on the network | WebRTC DTLS encrypts all DataChannel traffic. A fresh ECDSA P-256 certificate is made for every connection. |
 | Someone tampers with the codes while they are copied (man in the middle) | **Safety-code check** (below). Transfers stay locked until both people confirm. |
-| The short-code server is malicious or hacked | It holds only AES-GCM ciphertext under a hashed room id. It could refuse service or swap payloads, but a swap breaks decryption or is caught by the safety code. |
-| Someone guesses a short code | 2^40 codes, 15-minute lifetime, one claim per code, 15 claims per minute per address. A successful guess still fails the safety-code check, and the real person sees "already used". |
 | Someone else answers an invite | Each invite has a random 256-bit session id and accepts one response. Even then, a stranger who answers shows a different safety code, which the inviter will not confirm. |
 | Malformed or malicious codes | Strict validation with size caps; see [SIGNALING.md](SIGNALING.md). |
 | A connected peer sending malformed protocol messages | Exact-schema validation, a 8 KiB message cap, 200 messages/s rate limit; any violation closes the connection. |
@@ -43,14 +41,6 @@ safety code = first 48 bits of SHA-256(label ‖ session id ‖ offerer DTLS fin
 ### Why there is no extra file encryption layer
 
 With the fingerprints authenticated as above, DTLS already gives end-to-end authenticated encryption between the two browsers. A TURN relay, if used, sees ciphertext only. A second AES-GCM layer would add complexity and key-handling risk and protect against nothing more. If one is ever added, it must use Web Crypto AES-GCM with keys derived (HKDF) from an authenticated exchange.
-
-## Short-code rendezvous
-
-See [SIGNALING.md](SIGNALING.md#short-codes-rendezvous-server) for the full design. In short:
-
-- The server never sees the short code or the connection data. It sees a room id derived with PBKDF2 (600,000 iterations) and HKDF, plus AES-256-GCM ciphertext.
-- Someone holding the server's database could try to brute-force the room ids of rooms alive in the last 15 minutes. That costs 600,000 SHA-256 iterations per guess across 2^40 codes. Even if it succeeded, it would reveal only connection details (IP addresses, fingerprints), never files. Any attempt to sit in the middle would still change the safety code.
-- The server code is in this repository (`server/`); anyone can check what it does.
 
 ## File integrity
 

@@ -79,29 +79,6 @@ export const PROTOCOL = {
 } as const;
 
 /**
- * Optional short-code rendezvous server (see server/ and docs/SIGNALING.md).
- * Set at build time with VITE_RENDEZVOUS_URL. Without it the app uses long
- * codes only. Must be HTTPS (plain HTTP is accepted only for localhost).
- */
-export const RENDEZVOUS = {
-  url: parseRendezvousUrl(import.meta.env.VITE_RENDEZVOUS_URL),
-  requestTimeoutMs: 10_000,
-  pollIntervalMs: 1_500,
-} as const;
-
-function parseRendezvousUrl(raw: string | undefined): string | null {
-  if (!raw) return null;
-  try {
-    const url = new URL(raw);
-    const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1';
-    if (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) return null;
-    return url.origin;
-  } catch {
-    return null;
-  }
-}
-
-/**
  * Optional public STUN server. It is OFF unless the user turns it on.
  * A STUN server learns the public IP address of each browser that asks it,
  * but never sees file contents or signaling codes.

@@ -14,27 +14,7 @@ concurrency:
   group: pages-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  # Public URL of the short-code rendezvous server (server/, deployed on Deno Deploy).
-  # Not a secret. Leave empty to build a long-code-only app.
-  RENDEZVOUS_URL: ''
-
 jobs:
-  server:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: server
-    steps:
-      - uses: actions/checkout@v4
-      - uses: denoland/setup-deno@v2
-        with:
-          deno-version: v2.x
-      - name: Format, lint and type-check the rendezvous server
-        run: deno task check
-      - name: Test the rendezvous server
-        run: deno task test
-
   build:
     runs-on: ubuntu-latest
     steps:
@@ -52,8 +32,6 @@ jobs:
         run: npm test
       - name: Build for GitHub Pages
         # Project pages are served from https://<user>.github.io/<repository>/
-        env:
-          VITE_RENDEZVOUS_URL: ${{ env.RENDEZVOUS_URL }}
         run: npx vite build --base "/${{ github.event.repository.name }}/"
       - name: Check the built page carries the Content Security Policy
         run: grep -q 'http-equiv="Content-Security-Policy"' dist/index.html
@@ -64,7 +42,7 @@ jobs:
 
   deploy:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: [build, server]
+    needs: build
     runs-on: ubuntu-latest
     permissions:
       pages: write

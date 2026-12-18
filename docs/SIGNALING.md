@@ -48,50 +48,11 @@ For devices on different networks, each person can choose in **Network settings*
 - **Google public STUN** (`stun:stun.l.google.com:19302`), off unless ticked. It tells each browser its public address, which is enough for many home networks.
 - **Your own STUN or TURN server**: a URL, plus a username and password for TURN (kept in memory only). TURN relays the encrypted traffic when no direct path exists, for example with symmetric NAT or strict corporate firewalls. With TURN, **Relay only** hides each person's IP address from the other.
 
-## Short codes (rendezvous server)
+## What automatic discovery would need
 
-Reading 700 characters aloud is impossible, so the app can also use **8-character short codes** such as `K7M2-9QXA`. A short code can't carry the connection data itself, so a small **rendezvous server** (`server/`, deployed separately on Deno Deploy) holds that data for a few minutes. The owner approved this server on 2026-12-19. It is optional: a build without `VITE_RENDEZVOUS_URL` uses long codes only.
+To connect people without copy-paste, you would add one of:
 
-### Flow
+- **A small signaling server**: a WebSocket or HTTP relay that forwards the two codes between browsers that share a short room id. It never sees file contents. It could run on any VPS, or on a serverless platform with WebSockets.
+- **A TURN server** (for example coturn) for networks where direct connections fail. This is separate from signaling.
 
-1. Person A clicks **Create invite**. Their browser:
-   - prepares the long invite code as before;
-   - picks a random short code;
-   - derives a room id and two AES-256-GCM keys from the short code;
-   - uploads the **encrypted** invite under the room id.
-2. Person A says the short code out loud or types it into a message.
-3. Person B types it under **Join with a code**. Their browser:
-   - derives the same room id and keys;
-   - claims the room (a room can be claimed only once), then downloads and decrypts the invite;
-   - creates its response and uploads it, encrypted.
-4. Person A's browser checks for the response every 1.5 seconds. When it arrives, the browser decrypts and applies it automatically, and the server deletes the room.
-5. The connection opens directly between the browsers, and both people compare the safety code as before.
-
-The long codes are still there under **"Short code not working? Use a long code instead"**. The app switches to them automatically if the server can't be reached.
-
-### Short-code format and cryptography
-
-- 8 characters from the Crockford base32 alphabet (no I, L, O, U); typing `O` counts as `0` and `I`/`L` as `1`. 40 random bits.
-- PBKDF2-SHA-256 with 600,000 iterations turns the code into a master key. HKDF-SHA-256 then derives:
-  - the room id (the only thing the server sees in place of the code),
-  - the invite key,
-  - the response key.
-- Payloads are AES-256-GCM with random 96-bit IVs. The room id and direction are bound as associated data, so a payload can't be moved to another room or direction.
-- Owner and claimer prove themselves with random 256-bit tokens; the server stores only their SHA-256 hashes.
-
-### Server rules (`server/app.ts`)
-
-- Each room lives at most 15 minutes, can be claimed once, takes one response, and is deleted when the response is collected or when the inviter cancels or connects.
-- Only the app's own web origin may call the API (CORS allowlist). Bodies are capped at 64 KiB and checked against exact schemas.
-- **Rate limits** per client per minute: 10 room creations, 15 claims, 90 polls. Clients are keyed by a SHA-256 of the IP address with a random daily salt, and those keys expire after 2 minutes.
-- No request logging, no cookies, `Cache-Control: no-store`.
-
-### Guessing a code
-
-There are 2^40 (about 1.1 trillion) codes, at most a few hundred are active at once, and claims are limited to 15 per minute per address. An online guesser would need on the order of millions of years of attempts to hit one. If someone did claim a code first, the real person would see "already used", and the stranger would still have to pass the safety-code check.
-
-## What fully automatic discovery would need
-
-Short codes still need one person to tell the other a code. Finding nearby devices with no code at all would need a different design (for example a shared "room" both people join, or local-network discovery), which browsers don't support without a server. It is not planned.
-
-A **TURN server** (for example coturn) is still not included. It is needed only on networks where direct connections fail.
+Neither is included. Both are third-party or self-hosted infrastructure that needs the owner's approval. The protocol is ready for them: a signaling server would carry the same invite/response payloads, and the safety-code check would still be needed, because the server itself could act as a man in the middle.

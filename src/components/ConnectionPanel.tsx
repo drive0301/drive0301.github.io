@@ -1,13 +1,12 @@
 import { useState } from 'react';
 import { PUBLIC_STUN_SERVER } from '../config';
 import { formatDuration } from '../lib/bytes';
-import { rendezvousAvailable } from '../signaling/rendezvous';
 import { useController, useSession } from '../session/context';
 import type { Snapshot } from '../session/controller';
 import type { RouteInfo } from '../webrtc/routeInfo';
 import { CodeBox, PasteBox } from './CodeBox';
 import { useNow } from './hooks';
-import { CheckIcon, CopyIcon, InfoIcon, LinkIcon, SettingsIcon, ShieldIcon, XIcon } from './Icons';
+import { InfoIcon, LinkIcon, SettingsIcon, ShieldIcon, XIcon } from './Icons';
 import { SafetyCheck } from './SafetyCheck';
 
 export function ConnectionPanel({ onOpenSettings }: { onOpenSettings: () => void }) {
@@ -64,22 +63,18 @@ function IdleChoice() {
   const [mode, setMode] = useState<'choose' | 'join'>('choose');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const short = rendezvousAvailable();
 
   if (mode === 'join') {
     return (
       <div className="step-block">
         <p className="step-title">
-          <span className="step-num">1</span> {short ? 'Enter the code you were given' : 'Paste the invite code you received'}
+          <span className="step-num">1</span> Paste the invite code you received
         </p>
         <PasteBox
-          label={short ? 'Code' : 'Invite code'}
-          placeholder={short ? 'e.g. K7M2-9QXA' : 'P2PD1.…'}
-          hint={short ? 'An 8-character code, or a long code that starts with P2PD1.' : undefined}
-          singleLine={short}
+          label="Invite code"
+          placeholder="P2PD1.…"
           buttonLabel="Join"
           busy={busy}
-          busyText={short ? 'Securing the connection… (this takes a moment on purpose)' : undefined}
           error={error}
           testId="invite-input"
           onSubmit={(code) => {
@@ -91,7 +86,7 @@ function IdleChoice() {
             });
           }}
         />
-        <button type="button" className="btn btn-ghost" onClick={() => setMode('choose')} disabled={busy}>
+        <button type="button" className="btn btn-ghost" onClick={() => setMode('choose')}>
           Back
         </button>
       </div>
@@ -106,11 +101,11 @@ function IdleChoice() {
       <div className="choice-grid">
         <button type="button" className="choice" onClick={() => void controller.createInvite()} data-testid="create-invite">
           <span className="choice-title">Create invite</span>
-          <span className="choice-sub">{short ? 'You’ll get a short code to tell the other person.' : 'You’ll get a code to send to the other person.'}</span>
+          <span className="choice-sub">You’ll get a code to send to the other person.</span>
         </button>
         <button type="button" className="choice" onClick={() => setMode('join')} data-testid="join-invite">
-          <span className="choice-title">Join with a code</span>
-          <span className="choice-sub">Someone gave you a code.</span>
+          <span className="choice-title">Join with invite</span>
+          <span className="choice-sub">Someone sent you an invite code.</span>
         </button>
       </div>
       <p className="small muted">Either person can send and receive files once connected.</p>
@@ -119,71 +114,22 @@ function IdleChoice() {
 }
 
 function InviteFlow({ session }: { session: Snapshot }) {
+  const controller = useController();
   const now = useNow(1000);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const remaining = session.inviteExpiresAt ? Math.max(0, (session.inviteExpiresAt - now) / 1000) : null;
-  const status = session.shortCodeStatus;
-  const shortActive = status === 'preparing' || status === 'ready' || status === 'claimed';
 
   return (
     <div className="step-block">
       <p className="status-line muted" data-testid="connection-state">
         <span className="dot dot-waiting" aria-hidden="true" /> Not connected yet
       </p>
-      {shortActive ? (
-        <>
-          <p className="step-title">Tell the other person this code</p>
-          {status === 'preparing' || !session.shortCode ? (
-            <p className="status-line">
-              <span className="spinner" aria-hidden="true" /> Creating a secure short code…
-            </p>
-          ) : (
-            <ShortCodeDisplay code={session.shortCode} />
-          )}
-          {remaining !== null && (
-            <p className="small muted">They type it under “Join with a code”. Works once · expires in {formatDuration(remaining)}.</p>
-          )}
-          {status === 'claimed' ? (
-            <p className="status-line" data-testid="short-code-claimed">
-              <span className="spinner" aria-hidden="true" /> They entered the code. Connecting…
-            </p>
-          ) : (
-            status === 'ready' && (
-              <p className="status-line">
-                <span className="spinner" aria-hidden="true" /> Waiting for them to enter it…
-              </p>
-            )
-          )}
-          <details className="fallback">
-            <summary>Short code not working? Use a long code instead</summary>
-            <LongInviteSteps session={session} />
-          </details>
-        </>
-      ) : (
-        <>
-          {session.shortCodeError && (
-            <p className="banner banner-info small" role="status">
-              {session.shortCodeError}
-            </p>
-          )}
-          <LongInviteSteps session={session} />
-          {remaining !== null && <p className="small muted">Expires in {formatDuration(remaining)}. It works for one connection only.</p>}
-        </>
-      )}
-      <CancelButton />
-    </div>
-  );
-}
-
-function LongInviteSteps({ session }: { session: Snapshot }) {
-  const controller = useController();
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  return (
-    <div className="step-block">
       <p className="step-title">
         <span className="step-num">1</span> Send this invite code to the other person
       </p>
       {session.inviteCode && <CodeBox label="Your invite code" code={session.inviteCode} testId="invite-code" />}
+      {remaining !== null && <p className="small muted">Expires in {formatDuration(remaining)}. It works for one connection only.</p>}
       <p className="step-title">
         <span className="step-num">2</span> Paste the response code they send back
       </p>
@@ -203,64 +149,17 @@ function LongInviteSteps({ session }: { session: Snapshot }) {
           });
         }}
       />
-    </div>
-  );
-}
-
-function ShortCodeDisplay({ code }: { code: string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <div className="short-code-box">
-      <p className="short-code" data-testid="short-code" aria-label={`Code ${code.split('').join(' ')}`}>
-        {code}
-      </p>
-      <button
-        type="button"
-        className="btn btn-secondary btn-sm"
-        onClick={() => {
-          void navigator.clipboard.writeText(code).then(
-            () => {
-              setCopied(true);
-              setTimeout(() => setCopied(false), 2000);
-            },
-            () => undefined,
-          );
-        }}
-      >
-        {copied ? <CheckIcon size={16} /> : <CopyIcon size={16} />} {copied ? 'Copied' : 'Copy'}
-      </button>
+      <CancelButton />
     </div>
   );
 }
 
 function ResponseFlow({ session }: { session: Snapshot }) {
-  if (session.responseDelivered) {
-    return (
-      <div className="step-block">
-        <p className="status-line muted" data-testid="connection-state">
-          <span className="dot dot-waiting" aria-hidden="true" /> Not connected yet
-        </p>
-        <p className="status-line" data-testid="response-delivered">
-          <span className="spinner" aria-hidden="true" /> Code accepted. Connecting to the other device…
-        </p>
-        <details className="fallback">
-          <summary>Nothing happening? Send them this response code</summary>
-          {session.responseCode && <CodeBox label="Your response code" code={session.responseCode} testId="response-code" />}
-        </details>
-        <CancelButton />
-      </div>
-    );
-  }
   return (
     <div className="step-block">
       <p className="status-line muted" data-testid="connection-state">
         <span className="dot dot-waiting" aria-hidden="true" /> Not connected yet
       </p>
-      {session.shortCodeError && (
-        <p className="banner banner-info small" role="status">
-          {session.shortCodeError}
-        </p>
-      )}
       <p className="step-title">
         <span className="step-num">2</span> Send this response code back to the person who invited you
       </p>

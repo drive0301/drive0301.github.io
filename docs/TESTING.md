@@ -8,7 +8,8 @@ Only tests that were actually run are reported as passing.
 |---|---|---|
 | TypeScript strict type check | `npm run typecheck` | passing |
 | ESLint (typescript-eslint strict, type-aware) | `npm run lint` | passing |
-| Unit tests: 71 tests | `npm test` | passing |
+| Unit tests: 75 tests | `npm test` | passing |
+| Rendezvous server: format, lint, type check, 9 tests (real Deno KV, in memory) | `cd server && deno task check && deno task test` | passing |
 | Production build + CSP present | `npm run build` | passing |
 
 The unit tests cover:
@@ -41,6 +42,19 @@ The unit tests cover:
 **12 of 12 passed.** The first runs found two real bugs, both fixed before this result:
 1. The receiver reported success before the file was closed on disk, so a quickly following file was declined as "busy".
 2. A rejected invite code sent the person back to the start screen, so the error message never appeared.
+
+### Short codes (real rendezvous server, run 2026-12-19)
+
+The suite also starts the real server (`server/main.ts`, in-memory Deno KV) and a build of the app that uses it.
+
+| Test | Result |
+|---|---|
+| Chromium ⇄ Chromium: B types A's short code in lower case with a space; connects, safety codes equal, file SHA-256 equal | pass |
+| Chromium ⇄ Firefox: same | pass |
+| Wrong code is refused ("No invite was found"); a used code can't be claimed again; the first connection is unaffected | pass |
+| Short-code server unreachable: the app falls back to long codes, which connect | pass |
+
+Full run: **15 of 16 passed.** The one failure: in one Chromium ⇄ Chromium run, the two browsers did not connect within 45 seconds. It came straight after the 300 MiB tests, with three local servers running. Repeating that test 20 times gave 20 passes. That is about 1 failed connection in the roughly 80 made in today's runs. The app tells the user when a connection does not come up, so they can retry. The test now prints both pages' state on failure, so a recurrence can be diagnosed.
 
 ### Not covered automatically
 

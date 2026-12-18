@@ -21,6 +21,37 @@ The site will be at `https://<your-user>.github.io/<repository>/`.
 
 Pull requests run steps 1–4 without deploying.
 
+## Short-code server (Deno Deploy)
+
+The short-code server in `server/` runs on Deno Deploy, deployed straight from this repository.
+
+1. Sign in at https://deno.com/deploy with GitHub.
+2. Create a new app from the GitHub repository `p2p`. Use these settings:
+
+   | Setting | Value |
+   |---|---|
+   | App directory / root | `server` |
+   | Entrypoint | `main.ts` |
+   | Framework preset | none |
+   | Install command | none |
+   | Build command | none |
+
+3. Create a **Deno KV** database in the Deno Deploy console and assign it to the app (KV / Databases section).
+4. Open `https://<your-app-url>/v1/health`; it should return `{"ok":true}`.
+5. Put the app URL into `RENDEZVOUS_URL` at the top of `.github/workflows/deploy.yml` and push. The Pages build then uses short codes, and the page's Content Security Policy allows that one origin.
+
+If you use a custom domain for the web app, set `ALLOWED_ORIGINS` (comma-separated) in the Deno Deploy app's environment variables.
+
+Run it locally:
+
+```bash
+cd server
+deno task dev          # http://localhost:8000
+deno task test
+```
+
+Then build the app against it with `VITE_RENDEZVOUS_URL=http://localhost:8000 npm run dev`.
+
 ## Local production preview
 
 ```bash

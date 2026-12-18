@@ -8,13 +8,15 @@ Files travel over an encrypted WebRTC DataChannel between the two browsers. The 
 
 ## How to use it
 
-1. **Person A** clicks **Create invite** and sends the invite code to person B (chat, e-mail, anything).
-2. **Person B** clicks **Join with invite**, pastes it, and sends back the **response code**.
-3. Person A pastes the response and clicks **Connect**.
+1. **Person A** clicks **Create invite** and gets a short code like `K7M2-9QXA`.
+2. Person A tells person B the code (say it, or send it in a message).
+3. **Person B** clicks **Join with a code** and types it. The browsers connect by themselves.
 4. Both screens show an **8-digit safety code**. Compare it on a call or in person, not in the same chat, and both click **Codes match**.
 5. Drop files and click **Send**. Either person can send. Received files are checked with SHA-256 before they can be saved.
 
-By default the app talks to **no servers at all**, which works when both devices are on the same network. For different networks, turn on the public STUN server, or add your own STUN/TURN server, under **Network settings** on both devices.
+Short codes use a small rendezvous server (in [`server/`](server/)) that only ever holds **encrypted** connection data for a few minutes; files never pass through it. If it is unreachable, the app falls back to long copy-and-paste codes that need no server at all.
+
+Connections themselves use **no STUN/TURN server** by default, which works when both devices are on the same network. For different networks, turn on the public STUN server, or add your own STUN/TURN server, under **Network settings** on both devices.
 
 ## Features
 
@@ -22,6 +24,7 @@ By default the app talks to **no servers at all**, which works when both devices
 - Chunked streaming: large files are read from disk piece by piece and written into the browser's private storage, never held whole in memory
 - Live progress, speed and time remaining; cancel from either side
 - SHA-256 integrity check on every file
+- 8-character short codes you can say out loud (end-to-end encrypted rendezvous, one-time, 15-minute expiry), with long codes as a server-free fallback
 - Peer authentication with a commit-then-reveal safety code bound to the DTLS fingerprints
 - Strict validation of codes and protocol messages, plus size, rate and storage limits
 - Connection status that never claims a connection before it exists; shows direct vs relayed route and DTLS details
@@ -67,4 +70,5 @@ src/
   lib/               bytes/encoding, randomness, hashing, errors
   test/              unit tests
 e2e/                 Playwright tests with two separate browser processes
+server/              short-code rendezvous server (Deno, Deno KV)
 ```

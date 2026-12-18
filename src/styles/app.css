@@ -834,3 +834,59 @@ code {
   color: var(--text-2);
   font-size: 0.9rem;
 }
+
+/* ───────── Short codes ───────── */
+.short-code-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+  border: 1px solid rgb(20 184 166 / 0.45);
+}
+.short-code {
+  font-family: var(--mono);
+  font-size: 2.1rem;
+  font-weight: 650;
+  letter-spacing: 0.1em;
+  font-variant-numeric: tabular-nums;
+  user-select: all;
+}
+@media (max-width: 380px) {
+  .short-code {
+    font-size: 1.7rem;
+  }
+}
+.code-input {
+  width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  font-family: var(--mono);
+  font-size: 1.25rem;
+  letter-spacing: 0.06em;
+}
+.code-input:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+.code-input::placeholder {
+  letter-spacing: normal;
+  font-size: 1rem;
+}
+.fallback {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+}
+.fallback summary {
+  cursor: pointer;
+  color: var(--text-2);
+  font-size: 0.88rem;
+}
+.fallback[open] summary {
+  margin-bottom: 12px;
+}

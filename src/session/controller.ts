@@ -1,8 +1,19 @@
-import { AUTH, TRANSFER } from '../config';
+import { AUTH, RENDEZVOUS, TRANSFER } from '../config';
 import { Authenticator, type AuthState } from '../auth/authenticator';
 import { AppError, userMessage } from '../lib/errors';
 import { randomId } from '../lib/random';
 import { MessageRateLimiter, parseControlMessage, serializeControlMessage, type ControlMessage } from '../protocol/messages';
+import {
+  claimRoom,
+  createRoom,
+  deleteRoom,
+  newToken,
+  pollRoom,
+  putResponse,
+  RendezvousError,
+  rendezvousAvailable,
+} from '../signaling/rendezvous';
+import { deriveRoomKeys, formatShortCode, generateShortCode, normalizeShortCode, openText, sealText } from '../signaling/shortCode';
 import { FINAL_STATUSES, TransferManager, type ReceivedFile, type TransferView } from '../transfer/manager';
 import { openIncomingStorage, type IncomingStorage } from '../transfer/storage';
 import {
@@ -40,6 +51,18 @@ export interface Snapshot {
   readonly inviteCode: string | null;
   readonly inviteExpiresAt: number | null;
   readonly responseCode: string | null;
+  /** Short code for the current invite, formatted "XXXX-XXXX". */
+  readonly shortCode: string | null;
+  /**
+   * preparing: being registered with the rendezvous server
+   * ready: waiting for the other person to enter it
+   * claimed: the other person entered it; their reply is on its way
+   * unavailable: the server could not be used; long codes still work
+   */
+  readonly shortCodeStatus: 'preparing' | 'ready' | 'claimed' | 'unavailable' | null;
+  readonly shortCodeError: string | null;
+  /** Joiner: the response was delivered through the rendezvous server, nothing to send back by hand. */
+  readonly responseDelivered: boolean;
   readonly auth: AuthState | null;
   readonly unstable: boolean;
   readonly route: RouteInfo | null;
@@ -68,6 +91,8 @@ export class SessionController {
   private emitTimer: ReturnType<typeof setTimeout> | null = null;
   /** Increments for every new connection attempt so stale async results are ignored. */
   private generation = 0;
+  /** The inviter's rendezvous room, so it can be deleted when no longer needed. */
+  private room: { roomId: string; ownerToken: string } | null = null;
 
   constructor() {
     this.snapshot = {
@@ -76,6 +101,10 @@ export class SessionController {
       inviteCode: null,
       inviteExpiresAt: null,
       responseCode: null,
+      shortCode: null,
+      shortCodeStatus: null,
+      shortCodeError: null,
+      responseDelivered: false,
       auth: null,
       unstable: false,
       route: null,
@@ -184,9 +213,93 @@ export class SessionController {
       }
       this.link = link;
       this.set({ phase: 'awaiting-response', inviteCode: code, inviteExpiresAt: expiresAt });
+      void this.publishShortCode(generation, code);
     } catch (error) {
       if (generation === this.generation) this.failSetup(error);
     }
+  }
+
+  /**
+   * Register the invite with the rendezvous server under a fresh short code
+   * (encrypted with a key only the code holder can derive), then wait for the
+   * encrypted response and apply it automatically.
+   */
+  private async publishShortCode(generation: number, inviteCode: string): Promise<void> {
+    if (!rendezvousAvailable()) return;
+    const current = () => generation === this.generation && this.snapshot.phase === 'awaiting-response';
+    this.set({ shortCodeStatus: 'preparing', shortCodeError: null });
+    let keys: Awaited<ReturnType<typeof deriveRoomKeys>>;
+    try {
+      const owner = await newToken();
+      const registered = await this.registerRoom(inviteCode, owner.hash, current);
+      if (!registered) return;
+      keys = registered.keys;
+      this.room = { roomId: keys.roomId, ownerToken: owner.token };
+      if (!current()) {
+        this.releaseRoom();
+        return;
+      }
+      this.set({ shortCode: formatShortCode(registered.code), shortCodeStatus: 'ready' });
+    } catch (error) {
+      if (current()) this.set({ shortCodeStatus: 'unavailable', shortCodeError: userMessage(error) });
+      return;
+    }
+
+    const { roomId, ownerToken } = this.room;
+    const responseKey = keys.responseKey;
+    while (current()) {
+      await new Promise((resolve) => setTimeout(resolve, RENDEZVOUS.pollIntervalMs));
+      if (!current()) return;
+      let result;
+      try {
+        result = await pollRoom(roomId, ownerToken);
+      } catch (error) {
+        // A final answer (room expired, rate limited, …) stops polling; network trouble keeps trying.
+        if (error instanceof RendezvousError && error.serverCode !== 'rate-limited') {
+          this.room = null;
+          if (current()) this.set({ shortCodeStatus: 'unavailable', shortCodeError: userMessage(error) });
+          return;
+        }
+        continue;
+      }
+      if (!current()) return;
+      if (result.status === 'claimed' && this.snapshot.shortCodeStatus !== 'claimed') this.set({ shortCodeStatus: 'claimed' });
+      if (result.status === 'answered') {
+        this.room = null; // the server deleted it on delivery
+        try {
+          const response = await openText(responseKey, roomId, 'response', result.response);
+          const problem = await this.submitResponse(response);
+          if (problem && current()) this.set({ shortCodeStatus: 'unavailable', shortCodeError: problem });
+        } catch (error) {
+          if (current()) this.set({ shortCodeStatus: 'unavailable', shortCodeError: userMessage(error) });
+        }
+        return;
+      }
+    }
+  }
+
+  /** Pick a fresh short code and store the encrypted invite under its room id. */
+  private async registerRoom(inviteCode: string, ownerHash: string, current: () => boolean) {
+    for (let attempt = 0; ; attempt++) {
+      const code = generateShortCode();
+      const keys = await deriveRoomKeys(code);
+      if (!current()) return null;
+      const sealed = await sealText(keys.inviteKey, keys.roomId, 'invite', inviteCode);
+      try {
+        await createRoom(keys.roomId, sealed, ownerHash);
+        return { code, keys };
+      } catch (error) {
+        // A clash with an existing room is astronomically unlikely; try a new code once or twice.
+        if (attempt >= 2 || !(error instanceof RendezvousError) || error.serverCode !== 'room-exists') throw error;
+      }
+    }
+  }
+
+  /** Best-effort removal of the inviter's room (cancelled, connected by long code, or closed). */
+  private releaseRoom(): void {
+    const room = this.room;
+    this.room = null;
+    if (room) void deleteRoom(room.roomId, room.ownerToken).catch(() => undefined);
   }
 
   /** Sender side, step 3. */
@@ -197,7 +310,8 @@ export class SessionController {
       await link.applyResponse(code);
       if (this.link !== link) return null;
       // The invite has done its job; drop it from the UI and memory.
-      this.set({ phase: 'connecting', inviteCode: null, inviteExpiresAt: null });
+      this.releaseRoom();
+      this.set({ phase: 'connecting', inviteCode: null, inviteExpiresAt: null, shortCode: null, shortCodeStatus: null, shortCodeError: null });
       return null;
     } catch (error) {
       // A bad paste does not end the attempt; the person can paste again.
@@ -205,17 +319,32 @@ export class SessionController {
     }
   }
 
-  /** Receiver side, step 2. Returns a user-facing error, or null on success. */
-  async joinWithInvite(code: string): Promise<string | null> {
+  /**
+   * Receiver side, step 2. Accepts a short code (fetched and decrypted through
+   * the rendezvous server) or a long invite code. Returns a user-facing error,
+   * or null on success.
+   */
+  async joinWithInvite(input: string): Promise<string | null> {
     if (this.snapshot.phase !== 'idle') return null;
     const problem = validateNetworkSettings(this.snapshot.settings);
     if (problem) return problem;
+    const short = normalizeShortCode(input);
+    if (short && !rendezvousAvailable()) return 'Short codes are not available in this version of the app. Ask for the long code.';
     const generation = ++this.generation;
-    this.set({ phase: 'joining', role: 'answerer', connectionMessage: null });
+    this.set({ phase: 'joining', role: 'answerer', connectionMessage: null, responseDelivered: false });
     try {
       await this.ensureStorage();
+      let inviteCode = input;
+      let room: { keys: Awaited<ReturnType<typeof deriveRoomKeys>>; claimToken: string } | null = null;
+      if (short) {
+        const keys = await deriveRoomKeys(short);
+        const claimer = await newToken();
+        const sealed = await claimRoom(keys.roomId, claimer.hash);
+        inviteCode = await openText(keys.inviteKey, keys.roomId, 'invite', sealed);
+        room = { keys, claimToken: claimer.token };
+      }
       const { link, code: responseCode } = await PeerLink.acceptInvite(
-        code,
+        inviteCode,
         buildRtcConfiguration(this.snapshot.settings),
         this.linkEvents(generation),
         TRANSFER.bufferLowWaterBytes,
@@ -225,7 +354,19 @@ export class SessionController {
         return null;
       }
       this.link = link;
-      this.set({ phase: 'awaiting-connection', responseCode });
+      let responseDelivered = false;
+      let shortCodeError: string | null = null;
+      if (room) {
+        try {
+          const sealed = await sealText(room.keys.responseKey, room.keys.roomId, 'response', responseCode);
+          await putResponse(room.keys.roomId, room.claimToken, sealed);
+          responseDelivered = true;
+        } catch (error) {
+          shortCodeError = `${userMessage(error)} Send them the response code below instead.`;
+        }
+        if (generation !== this.generation) return null;
+      }
+      this.set({ phase: 'awaiting-connection', responseCode, responseDelivered, shortCodeError });
       return null;
     } catch (error) {
       if (generation !== this.generation) return null;
@@ -295,7 +436,18 @@ export class SessionController {
     });
     this.authenticator = authenticator;
     // The codes are spent; remove them from memory and the screen.
-    this.set({ phase: 'verifying', inviteCode: null, inviteExpiresAt: null, responseCode: null, auth: authenticator.current });
+    this.releaseRoom();
+    this.set({
+      phase: 'verifying',
+      inviteCode: null,
+      inviteExpiresAt: null,
+      responseCode: null,
+      shortCode: null,
+      shortCodeStatus: null,
+      shortCodeError: null,
+      responseDelivered: false,
+      auth: authenticator.current,
+    });
     this.authTimer = setTimeout(() => {
       if (this.authenticator === authenticator && authenticator.current.phase === 'exchanging') {
         this.protocolFailure(new AppError('auth-failed', 'The security check did not finish in time. The connection was closed.'));
@@ -408,6 +560,7 @@ export class SessionController {
   }
 
   private resetToIdle(message: Snapshot['connectionMessage'] = null): void {
+    this.releaseRoom();
     if (this.authTimer) clearTimeout(this.authTimer);
     if (this.statsTimer) clearInterval(this.statsTimer);
     this.authTimer = null;
@@ -418,6 +571,10 @@ export class SessionController {
       inviteCode: null,
       inviteExpiresAt: null,
       responseCode: null,
+      shortCode: null,
+      shortCodeStatus: null,
+      shortCodeError: null,
+      responseDelivered: false,
       auth: null,
       unstable: false,
       route: null,

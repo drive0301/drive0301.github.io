@@ -17,6 +17,13 @@ export function PrivacyDialog({ open, onClose }: { open: boolean; onClose: () =>
           network addresses your browser can be reached at. Anyone who sees a code can learn those addresses. Codes never contain files.
         </p>
 
+        <h3>The short-code server</h3>
+        <p>
+          Short codes use a small server that passes the two connection codes between you. It stores them encrypted with a key made
+          from your short code, so it can’t read them, and deletes them after use or 15 minutes. Like any website it sees your IP
+          address. Files never go through it. Use “long code instead” to skip it entirely.
+        </p>
+
         <h3>Who sees your IP address</h3>
         <p>
           A direct connection means the other person’s browser learns your IP address, and you learn theirs. On the same network, browsers

@@ -834,3 +834,78 @@ code {
   color: var(--text-2);
   font-size: 0.9rem;
 }
+
+.row-note {
+  display: block;
+  font-size: 0.78rem;
+  color: var(--ok, #5bd49a);
+  margin-top: 2px;
+}
+
+.toggle-row {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin: 12px 0 4px;
+  cursor: pointer;
+  line-height: 1.35;
+}
+
+.toggle-row input {
+  margin-top: 3px;
+  accent-color: var(--accent, #4f8cff);
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+/* ───────── Short codes ───────── */
+.short-code {
+  margin: 4px 0;
+  font-family: var(--mono);
+  font-size: clamp(2rem, 7vw, 2.8rem);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--accent-strong);
+  user-select: all;
+}
+
+.short-code-form {
+  display: grid;
+  gap: 6px;
+}
+
+.short-code-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.short-code-input {
+  flex: 1 1 12ch;
+  min-width: 0;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 9px 12px;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 1.4rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.short-code-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Panic button: always visible, clearly destructive. */
+.btn-danger {
+  background: var(--danger-bg);
+  color: var(--danger);
+  border-color: rgb(248 113 113 / 0.5);
+}
+.btn-danger:hover {
+  background: #4a2128;
+  color: #fecaca;
+}

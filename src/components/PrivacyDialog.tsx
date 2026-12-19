@@ -7,53 +7,59 @@ export function PrivacyDialog({ open, onClose }: { open: boolean; onClose: () =>
       <div className="prose">
         <h3>What this app does</h3>
         <p>
-          Files travel directly between the two browsers. They are never uploaded to this website, to GitHub, or to any storage
-          service. No accounts, no analytics, no tracking.
+          Files travel directly between the two devices. They are never uploaded to this website, to GitHub, or to any storage service.
+          No accounts, no analytics, no tracking, no logs. The makers of this app run no server and can see nothing.
         </p>
         <p>
-          Everything is encrypted twice. WebRTC encrypts the connection (DTLS). Inside that, after you both confirm the safety code,
-          every file name, file piece and message is sealed again with AES-256-GCM, using keys made fresh for this connection and
-          deleted when it ends. Messages are padded so their exact sizes are hidden.
-        </p>
-
-        <h3>What the codes contain</h3>
-        <p>
-          The invite and response codes contain technical connection details: a random session id, encryption key fingerprints, and the
-          network addresses your browser can be reached at. Anyone who sees a code can learn those addresses. Codes never contain files.
+          Everything is encrypted twice: WebRTC encrypts the connection, and inside that every file name, file piece and message is sealed
+          again with AES-256-GCM, using keys made fresh for this connection and deleted when it ends. Messages and files are padded so their
+          exact sizes are hidden.
         </p>
 
-        <h3>Who sees your IP address</h3>
+        <h3>The 8-character code</h3>
         <p>
-          A direct connection means the other person’s browser learns your IP address, and you learn theirs. On the same network, browsers
-          usually hide local addresses behind random <code>.local</code> names. If you turn on {PUBLIC_STUN_SERVER.label}, Google’s server
-          also sees your public IP address. With your own TURN server and “Relay only”, the other person sees only the relay’s address.
+          To find each other, the two devices use public meeting points (Nostr relays) for a few seconds. What they send there is locked
+          with your code, so the meeting points can’t read it, and files never go through them. The meeting points do see both devices’ IP
+          addresses, and that they met. Don’t want that? Use “Use long codes instead”: then no meeting point is used at all.
         </p>
 
         <h3>Checking it’s really them</h3>
         <p>
-          Encryption alone can’t prove who is on the other end: if someone changed the codes while they were being passed along, they
-          could sit in the middle. That is why both screens show an 8-digit safety code. If the codes match when you compare them by voice
-          or in person, nobody is in the middle. Files can’t be sent until both people confirm.
+          Both screens show an 8-digit safety number. Read it to each other on a call or in person. If it matches, nobody is in the middle,
+          not even someone who guessed your code. Files can’t be sent until both people confirm.
         </p>
 
-        <h3>File integrity</h3>
+        <h3>Who sees your IP address</h3>
         <p>
-          Every file is checked with SHA-256 on both sides. A file that doesn’t match exactly is discarded and the transfer is shown as
-          failed.
+          The other person, because files go straight to them. The meeting points. And {PUBLIC_STUN_SERVER.label} (on by default, needed for
+          connections between different networks and countries). With your own TURN server and “Relay only”, the other person sees only the
+          relay’s address.
         </p>
 
-        <h3>What is stored on this device</h3>
+        <h3>What the network can see</h3>
         <p>
-          Received files are kept in this browser’s private storage until you save or delete them, or close the page. Your network
-          settings (whether STUN is on, and a custom server address) are saved in this browser. Nothing else is stored. TURN passwords are
-          never saved.
+          Your Wi-Fi, office or school network and your internet provider can see which websites you load and that your device exchanged
+          encrypted data with another address, but not file names or contents. Turn on “Hide when files are sent” once connected, and they
+          can’t tell when you send files or how big they are either.
         </p>
 
-        <h3>What this app is not</h3>
+        <h3>Photos</h3>
         <p>
-          It is not an anonymity tool. Your internet provider and networks along the way can see that your device is exchanging
-          encrypted traffic with another address, how much and when — but not the contents. Use a VPN or Tor-based tools if you need to
-          hide that you are communicating.
+          Phone photos hide your location, phone model and date inside the file. “Remove hidden photo info” (on by default) takes that out
+          before sending.
+        </p>
+
+        <h3>What is kept on this device</h3>
+        <p>
+          Received files stay inside the app, encrypted with a key that exists only while this page is open. They are deleted when you close
+          the page. Downloading a file saves a normal copy in your Downloads folder. “Wipe all” deletes everything at once. Copied codes are
+          cleared from the clipboard after a minute. Network settings are saved only if you change them.
+        </p>
+
+        <h3>Limits</h3>
+        <p>
+          No website can hide that your device connected to another one, or hide anything from the administrator of the computer itself.
+          On a school or office computer, use your own device instead.
         </p>
       </div>
     </Dialog>

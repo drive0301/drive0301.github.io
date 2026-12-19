@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { PUBLIC_STUN_SERVER } from '../config';
 import { formatDuration } from '../lib/bytes';
 import { useController, useSession } from '../session/context';
@@ -6,7 +6,8 @@ import type { Snapshot } from '../session/controller';
 import type { RouteInfo } from '../webrtc/routeInfo';
 import { CodeBox, PasteBox } from './CodeBox';
 import { useNow } from './hooks';
-import { InfoIcon, LinkIcon, SettingsIcon, ShieldIcon, XIcon } from './Icons';
+import { CheckIcon, CopyIcon, InfoIcon, LinkIcon, SettingsIcon, ShieldIcon, XIcon } from './Icons';
+import { copyThenForget } from '../lib/clipboard';
 import { SafetyCheck } from './SafetyCheck';
 
 export function ConnectionPanel({ onOpenSettings }: { onOpenSettings: () => void }) {
@@ -39,14 +40,19 @@ function ConnectionMessage({ message }: { message: NonNullable<Snapshot['connect
 function ConnectionBody({ session }: { session: Snapshot }) {
   switch (session.phase) {
     case 'idle':
-    case 'joining':
-      // Same component for both phases so the join form (and any error about
-      // the pasted code) stays on screen while the invite is checked.
       return <IdleChoice />;
+    case 'joining':
+      // Short code: the invite arrived through the meeting points.
+      if (session.shortCode) return <Finding session={session} text="Found the other device. Preparing the connection…" />;
+      // Long code: same component as idle so the join form (and any error
+      // about the pasted code) stays on screen while the invite is checked.
+      return <IdleChoice />;
+    case 'finding':
+      return <Finding session={session} text="Looking for the other device…" />;
     case 'creating-invite':
-      return <Busy text="Preparing your invite… (finding this device’s network addresses)" />;
+      return <Busy text="Preparing your code… (finding this device’s network addresses)" cancellable />;
     case 'awaiting-response':
-      return <InviteFlow session={session} />;
+      return session.shortCode ? <ShortCodeHost session={session} /> : <InviteFlow session={session} />;
     case 'awaiting-connection':
       return <ResponseFlow session={session} />;
     case 'connecting':
@@ -60,11 +66,36 @@ function ConnectionBody({ session }: { session: Snapshot }) {
 
 function IdleChoice() {
   const controller = useController();
-  const [mode, setMode] = useState<'choose' | 'join'>('choose');
+  const [mode, setMode] = useState<'choose' | 'enter-code' | 'long' | 'long-join'>('choose');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  if (mode === 'join') {
+  if (mode === 'enter-code') {
+    return (
+      <div className="step-block">
+        <p className="step-title">
+          <span className="step-num">1</span> Type the code the other person told you
+        </p>
+        <ShortCodeInput
+          busy={busy}
+          error={error}
+          onSubmit={(code) => {
+            setBusy(true);
+            setError(null);
+            void controller.joinWithShortCode(code).then((problem) => {
+              setBusy(false);
+              setError(problem);
+            });
+          }}
+        />
+        <button type="button" className="btn btn-ghost" onClick={() => setMode('choose')}>
+          Back
+        </button>
+      </div>
+    );
+  }
+
+  if (mode === 'long-join') {
     return (
       <div className="step-block">
         <p className="step-title">
@@ -86,8 +117,31 @@ function IdleChoice() {
             });
           }}
         />
-        <button type="button" className="btn btn-ghost" onClick={() => setMode('choose')}>
+        <button type="button" className="btn btn-ghost" onClick={() => setMode('long')}>
           Back
+        </button>
+      </div>
+    );
+  }
+
+  if (mode === 'long') {
+    return (
+      <div className="step-block">
+        <p className="lead">
+          Long codes need no meeting point at all: you copy a long code to the other person, and they send one back.
+        </p>
+        <div className="choice-grid">
+          <button type="button" className="choice" onClick={() => void controller.createInvite()} data-testid="create-invite">
+            <span className="choice-title">Create invite</span>
+            <span className="choice-sub">You’ll get a long code to send to the other person.</span>
+          </button>
+          <button type="button" className="choice" onClick={() => setMode('long-join')} data-testid="join-invite">
+            <span className="choice-title">Join with invite</span>
+            <span className="choice-sub">Someone sent you a long invite code.</span>
+          </button>
+        </div>
+        <button type="button" className="link-btn" onClick={() => setMode('choose')} data-testid="use-short-codes">
+          Back to short codes
         </button>
       </div>
     );
@@ -96,20 +150,131 @@ function IdleChoice() {
   return (
     <div className="step-block">
       <p className="lead">
-        Files go straight from one browser to the other. One person creates an invite; the other person joins with it.
+        Files go straight from one device to the other. One person creates a code and says it on the phone; the other person types it.
       </p>
       <div className="choice-grid">
-        <button type="button" className="choice" onClick={() => void controller.createInvite()} data-testid="create-invite">
-          <span className="choice-title">Create invite</span>
-          <span className="choice-sub">You’ll get a code to send to the other person.</span>
+        <button type="button" className="choice" onClick={() => void controller.createShortCode()} data-testid="create-code">
+          <span className="choice-title">Create code</span>
+          <span className="choice-sub">You’ll get an 8-character code to tell the other person.</span>
         </button>
-        <button type="button" className="choice" onClick={() => setMode('join')} data-testid="join-invite">
-          <span className="choice-title">Join with invite</span>
-          <span className="choice-sub">Someone sent you an invite code.</span>
+        <button type="button" className="choice" onClick={() => setMode('enter-code')} data-testid="join-code">
+          <span className="choice-title">Enter code</span>
+          <span className="choice-sub">Someone told you a code.</span>
         </button>
       </div>
       <p className="small muted">Either person can send and receive files once connected.</p>
+      <button type="button" className="link-btn" onClick={() => setMode('long')} data-testid="use-long-codes">
+        Use long codes instead (no meeting point)
+      </button>
     </div>
+  );
+}
+
+function ShortCodeInput({ busy, error, onSubmit }: { busy: boolean; error: string | null; onSubmit: (code: string) => void }) {
+  const [value, setValue] = useState('');
+  const id = useId();
+  const errorId = useId();
+  return (
+    <form
+      className="short-code-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSubmit(value);
+      }}
+    >
+      <label className="field-label" htmlFor={id}>
+        Code
+      </label>
+      <div className="short-code-row">
+        <input
+          id={id}
+          className="short-code-input"
+          value={value}
+          onChange={(e) => setValue(e.target.value.toUpperCase())}
+          placeholder="K7M2-9QXA"
+          maxLength={16}
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="characters"
+          spellCheck={false}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? errorId : undefined}
+          data-testid="short-code-input"
+        />
+        <button type="submit" className="btn btn-primary" disabled={busy || value.trim().length === 0} data-testid="short-code-connect">
+          {busy ? 'Connecting…' : 'Connect'}
+        </button>
+      </div>
+      {error && (
+        <p className="inline-error" id={errorId} role="alert">
+          {error}
+        </p>
+      )}
+    </form>
+  );
+}
+
+function ShortCodeHost({ session }: { session: Snapshot }) {
+  const now = useNow(1000);
+  const [copied, setCopied] = useState(false);
+  const remaining = session.inviteExpiresAt ? Math.max(0, (session.inviteExpiresAt - now) / 1000) : null;
+  const code = session.shortCode ?? '';
+  return (
+    <div className="step-block">
+      <p className="status-line muted" data-testid="connection-state">
+        <span className="dot dot-waiting" aria-hidden="true" /> Not connected yet
+      </p>
+      <p className="step-title">
+        <span className="step-num">1</span> Tell this code to the other person
+      </p>
+      <p className="short-code" data-testid="short-code" aria-label={`Your code: ${code.split('').join(' ')}`}>
+        {code}
+      </p>
+      <div className="codebox-actions">
+        <button
+          type="button"
+          className="btn btn-secondary"
+          onClick={() => {
+            void copyThenForget(code).then((ok) => {
+              setCopied(ok);
+              setTimeout(() => setCopied(false), 2500);
+            });
+          }}
+        >
+          {copied ? <CheckIcon /> : <CopyIcon />} {copied ? 'Copied' : 'Copy'}
+        </button>
+        {remaining !== null && <span className="small muted">Works once · expires in {formatDuration(remaining)}</span>}
+      </div>
+      <p className="small muted">Say it on a call, or send it in a message. It is only a meeting place: the safety number you compare next is what proves it’s really them.</p>
+      <p className="status-line">
+        <span className="spinner" aria-hidden="true" /> Waiting for them to type it…
+      </p>
+      <RelayLine session={session} />
+      <CancelButton />
+    </div>
+  );
+}
+
+function Finding({ session, text }: { session: Snapshot; text: string }) {
+  return (
+    <div className="step-block" aria-live="polite">
+      <p className="status-line" data-testid="connection-state">
+        <span className="spinner" aria-hidden="true" /> {text}
+      </p>
+      {session.shortCode && <p className="small muted">Code {session.shortCode}</p>}
+      <RelayLine session={session} />
+      <CancelButton />
+    </div>
+  );
+}
+
+function RelayLine({ session }: { session: Snapshot }) {
+  if (!session.relays) return null;
+  const { connected, total } = session.relays;
+  return (
+    <p className="small muted" data-testid="relay-status">
+      Meeting points reachable: {connected} of {total}
+    </p>
   );
 }
 
@@ -216,6 +381,21 @@ function Connected({ session }: { session: Snapshot }) {
           </dd>
         </div>
       </dl>
+      <label className="toggle-row">
+        <input type="checkbox" checked={session.cover.local} onChange={(e) => controller.setCoverTraffic(e.target.checked)} data-testid="cover-traffic" />
+        <span>
+          <strong>Hide when files are sent</strong>
+          <span className="small muted">
+            {' '}
+            Keeps a steady encrypted stream in both directions, so the network can’t tell when or how much you send. Uses about 1.8 GB per hour while connected; transfers run at up to 512 KB/s.
+          </span>
+        </span>
+      </label>
+      {session.cover.active && (
+        <p className="small" data-testid="cover-active">
+          <ShieldIcon size={12} /> Constant stream is on{session.cover.remote && !session.cover.local ? ' (the other person turned it on)' : ''}.
+        </p>
+      )}
       <button type="button" className="btn btn-ghost" onClick={() => controller.cancelConnection()} data-testid="disconnect">
         Disconnect
       </button>
@@ -275,7 +455,7 @@ function NetworkSummary({ session, onOpenSettings }: { session: Snapshot; onOpen
   const servers: string[] = [];
   if (settings.usePublicStun && !settings.relayOnly) servers.push(PUBLIC_STUN_SERVER.label);
   if (settings.customServerUrl.trim()) servers.push(settings.customServerUrl.trim().split(':')[0]!.toUpperCase().startsWith('TURN') ? 'your TURN server' : 'your STUN server');
-  const text = servers.length === 0 ? 'Same local network only (no STUN or TURN server)' : `Using ${servers.join(' and ')}`;
+  const text = servers.length === 0 ? 'Same local network only (STUN is off)' : `Using ${servers.join(' and ')}`;
   return (
     <footer className="network-summary">
       <InfoIcon size={16} />

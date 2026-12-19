@@ -1,10 +1,16 @@
 import { createHash, randomFillSync } from 'node:crypto';
-import { createReadStream, mkdirSync, openSync, writeSync, closeSync } from 'node:fs';
+import { createReadStream, mkdirSync, openSync, readFileSync, writeFileSync, writeSync, closeSync } from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { chromium, firefox, expect, test, type Browser, type BrowserType, type Page } from '@playwright/test';
 
 /** Set E2E_BASE_URL to run against a deployed copy, e.g. the live site. */
 const BASE = process.env.E2E_BASE_URL ?? 'http://127.0.0.1:4174/';
+/** The local test relay started by playwright.config.ts (not used for a deployed site). */
+const RELAY_LOG = 'http://127.0.0.1:4180/log';
+const LIVE = process.env.E2E_BASE_URL !== undefined;
+/** Short-code alphabet: no 0, O, 1, I, L, U or V. */
+const SHORT_CODE = /^[2-9A-HJKMNP-TW-Z]{4}-[2-9A-HJKMNP-TW-Z]{4}$/;
 const TMP = path.resolve('test-results', 'files');
 
 function makeFile(name: string, bytes: number): string {
@@ -40,20 +46,37 @@ interface Peer {
 }
 
 /** Each peer is a separate browser process with its own profile. */
-async function openPeer(type: BrowserType): Promise<Peer> {
+async function openPeer(type: BrowserType, url: string = BASE): Promise<Peer> {
   const browser = await type.launch();
   const context = await browser.newContext({ acceptDownloads: true });
+  // STUN is on by default in the app. The tests switch it off so both browsers
+  // connect over this machine only (E2E_STUN=on keeps the default).
+  if (process.env.E2E_STUN !== 'on') {
+    await context.addInitScript(() => {
+      // Once per tab, so a reload (e.g. after "Wipe all") shows what the app itself left behind.
+      if (sessionStorage.getItem('e2e-settings') === null) {
+        sessionStorage.setItem('e2e-settings', 'set');
+        localStorage.setItem('p2p-drive.network-settings.v1', JSON.stringify({ usePublicStun: false, customServerUrl: '' }));
+      }
+    });
+  }
   const page = await context.newPage();
   const errors: string[] = [];
   page.on('console', (m) => {
     if (m.type() === 'error') errors.push(m.text());
   });
   page.on('pageerror', (e) => errors.push(e.message));
-  await page.goto(BASE);
+  await page.goto(url);
   return { browser, page, errors };
 }
 
+async function switchToLongCodes(page: Page) {
+  await page.getByTestId('use-long-codes').click();
+}
+
 async function connect(a: Page, b: Page): Promise<string> {
+  await switchToLongCodes(a);
+  await switchToLongCodes(b);
   await a.getByTestId('create-invite').click();
   const invite = await a.getByTestId('invite-code').inputValue({ timeout: 30_000 });
   expect(invite.startsWith('P2PD1.')).toBe(true);
@@ -227,6 +250,8 @@ test('invalid, wrong-type and reused signaling codes are rejected with clear mes
   const b = await openPeer(chromium);
   try {
     // Garbage invite
+    await switchToLongCodes(a.page);
+    await switchToLongCodes(b.page);
     await b.page.getByTestId('join-invite').click();
     await b.page.getByTestId('invite-input').fill('P2PD1.thisisnotvalid');
     await b.page.getByRole('button', { name: 'Join' }).click();
@@ -250,6 +275,7 @@ test('invalid, wrong-type and reused signaling codes are rejected with clear mes
     // A response from a different invite is refused
     const c = await openPeer(chromium);
     try {
+      await switchToLongCodes(c.page);
       await c.page.getByTestId('create-invite').click();
       const otherInvite = await c.page.getByTestId('invite-code').inputValue();
       await b.page.getByTestId('invite-input').fill(otherInvite);
@@ -272,6 +298,8 @@ test('the response may be pasted a minute later and still connects', async () =>
   const a = await openPeer(chromium);
   const b = await openPeer(chromium);
   try {
+    await switchToLongCodes(a.page);
+    await switchToLongCodes(b.page);
     await a.page.getByTestId('create-invite').click();
     const invite = await a.page.getByTestId('invite-code').inputValue();
     await b.page.getByTestId('join-invite').click();
@@ -289,3 +317,310 @@ test('the response may be pasted a minute later and still connects', async () =>
   }
 });
 
+
+// ───────────── short codes (8 characters, through the meeting point) ─────────────
+
+async function createShortCode(a: Page): Promise<string> {
+  await a.getByTestId('create-code').click();
+  const code = ((await a.getByTestId('short-code').textContent({ timeout: 30_000 })) ?? '').trim();
+  expect(code).toMatch(SHORT_CODE);
+  return code;
+}
+
+async function enterShortCode(b: Page, typed: string) {
+  await b.getByTestId('join-code').click();
+  await b.getByTestId('short-code-input').fill(typed);
+  await b.getByTestId('short-code-connect').click();
+}
+
+async function connectShort(a: Page, b: Page): Promise<string> {
+  const code = await createShortCode(a);
+  if (!LIVE) await expect(a.getByTestId('relay-status')).toHaveText('Meeting points reachable: 1 of 2');
+  // People type codes in all sorts of ways.
+  await enterShortCode(b, code.toLowerCase().replace('-', ' '));
+  const codeA = (await a.getByTestId('safety-code').textContent({ timeout: 60_000 })) ?? '';
+  const codeB = (await b.getByTestId('safety-code').textContent({ timeout: 60_000 })) ?? '';
+  expect(codeA).toMatch(/^\d{4} \d{4}$/);
+  expect(codeA).toBe(codeB);
+  await expect(a.getByTestId('short-code')).toHaveCount(0);
+  return code;
+}
+
+interface RelayLog {
+  events: { id: string; pubkey: string; kind: number; tags: string[][]; content: string }[];
+  rejected: string[];
+}
+
+async function relayLog(): Promise<RelayLog> {
+  return (await (await fetch(RELAY_LOG)).json()) as RelayLog;
+}
+
+/** Every file stored in this site's private browser storage, as text (to look for plain data). */
+async function privateStorageContents(page: Page): Promise<string[]> {
+  return page.evaluate(async () => {
+    const out: string[] = [];
+    const walk = async (dir: FileSystemDirectoryHandle) => {
+      for await (const [, handle] of (dir as unknown as { entries(): AsyncIterable<[string, FileSystemHandle]> }).entries()) {
+        if (handle.kind === 'directory') await walk(handle as FileSystemDirectoryHandle);
+        else out.push(await (await (handle as FileSystemFileHandle).getFile()).text());
+      }
+    };
+    await walk(await navigator.storage.getDirectory());
+    return out;
+  });
+}
+
+for (const [label, typeA, typeB] of pairings()) {
+  test.describe(`short code: ${label}`, () => {
+    let a: Peer;
+    let b: Peer;
+
+    test.beforeEach(async () => {
+      a = await openPeer(typeA);
+      b = await openPeer(typeB);
+    });
+
+    test.afterEach(async ({}, info) => {
+      if (info.status !== info.expectedStatus) {
+        for (const [name, peer] of [['A', a], ['B', b]] as const) {
+          console.log(`--- peer ${name} ---\n${await peer.page.locator('main').innerText()}\nconsole errors: ${peer.errors.join(' | ')}`);
+        }
+      }
+      await a.browser.close();
+      await b.browser.close();
+    });
+
+    test('connect with an 8-character code and transfer both ways; the meeting point sees nothing readable', async () => {
+      const before = LIVE ? null : (await relayLog()).events.length;
+      await connectShort(a.page, b.page);
+      await confirmBoth(a.page, b.page);
+
+      const secret = path.join(TMP, 'secret-notes.txt');
+      mkdirSync(TMP, { recursive: true });
+      writeFileSync(secret, 'TOP-SECRET-MARKER '.repeat(5000));
+      const big = makeFile('short-code-big.bin', 3 * 1024 * 1024 + 17);
+      await sendFiles(a.page, [secret, big]);
+      await expect(b.page.getByTestId('received-row')).toHaveCount(2, { timeout: 120_000 });
+      // Stored encrypted: before any download, the plain text is nowhere in the browser's storage.
+      expect((await privateStorageContents(b.page)).some((text) => text.includes('TOP-SECRET-MARKER'))).toBe(false);
+      expect(await downloadAndHash(b.page, 'secret-notes.txt')).toBe(await sha256File(secret));
+      expect(await downloadAndHash(b.page, 'short-code-big.bin')).toBe(await sha256File(big));
+
+      const back = makeFile('reply.bin', 99_999);
+      await sendFiles(b.page, [back]);
+      await expect(a.page.getByTestId('received-row')).toHaveCount(1);
+      expect(await downloadAndHash(a.page, 'reply.bin')).toBe(await sha256File(back));
+
+      // Files up to 64 MiB are decrypted in memory only, so downloading leaves no plain copy either.
+      const stored = await privateStorageContents(b.page);
+      expect(stored.some((text) => text.includes('TOP-SECRET-MARKER'))).toBe(false);
+
+      if (!LIVE) {
+        const log = await relayLog();
+        const ours = log.events.slice(before ?? 0);
+        expect(log.rejected).toEqual([]);
+        expect(ours.length).toBeGreaterThanOrEqual(3); // join, offer, answer
+        for (const e of ours) {
+          expect(e.kind).toBe(21059);
+          expect(e.content).toMatch(/^[A-Za-z0-9_-]+$/);
+          for (const word of ['P2PD1', 'candidate', 'fingerprint', 'sdp', 'ice-ufrag', '192.168', '127.0.0.1']) expect(e.content).not.toContain(word);
+          expect(e.tags.map((t) => t[0]).sort()).toEqual(['expiration', 'x']);
+        }
+        // Every message is signed by a fresh one-time key: nothing links them to a device.
+        expect(new Set(ours.map((e) => e.pubkey)).size).toBe(ours.length);
+        // All messages are the same size.
+        expect(new Set(ours.map((e) => e.content.length)).size).toBe(1);
+      }
+      expect(a.errors.filter((e) => /Content Security Policy/i.test(e))).toEqual([]);
+      expect(b.errors.filter((e) => /Content Security Policy/i.test(e))).toEqual([]);
+    });
+
+    test('hide-when-files-are-sent mode keeps transfers working', async () => {
+      await connectShort(a.page, b.page);
+      await confirmBoth(a.page, b.page);
+      await a.page.getByTestId('cover-traffic').check();
+      await expect(a.page.getByTestId('cover-active')).toBeVisible();
+      await expect(b.page.getByTestId('cover-active')).toContainText('the other person turned it on');
+      const f = makeFile('during-cover.bin', 700_000);
+      await sendFiles(b.page, [f]);
+      await expect(a.page.getByTestId('received-row')).toHaveCount(1, { timeout: 60_000 });
+      expect(await downloadAndHash(a.page, 'during-cover.bin')).toBe(await sha256File(f));
+      await a.page.getByTestId('cover-traffic').uncheck();
+      await expect(b.page.getByTestId('cover-active')).toHaveCount(0);
+    });
+  });
+}
+
+test('short codes: typing mistakes, a wrong code, and cancelling', async () => {
+  const a = await openPeer(chromium);
+  const b = await openPeer(chromium);
+  try {
+    const code = await createShortCode(a.page);
+    await b.page.getByTestId('join-code').click();
+    await b.page.getByTestId('short-code-input').fill('K7M2-9QX0');
+    await b.page.getByTestId('short-code-connect').click();
+    await expect(b.page.getByRole('alert')).toContainText('never use 0, O, 1, I, L, U or V');
+    await b.page.getByTestId('short-code-input').fill('K7M2-9Q');
+    await b.page.getByTestId('short-code-connect').click();
+    await expect(b.page.getByRole('alert')).toContainText('exactly 8 characters');
+
+    // A valid-looking but wrong code finds nobody; the person with the real code keeps waiting.
+    const alphabet = '23456789ABCDEFGHJKMNPQRSTWXYZ';
+    const last = code.at(-1)!;
+    const wrong = code.slice(0, -1) + alphabet.charAt((alphabet.indexOf(last) + 1) % alphabet.length);
+    await b.page.getByTestId('short-code-input').fill(wrong);
+    await b.page.getByTestId('short-code-connect').click();
+    await expect(b.page.getByTestId('connection-state')).toContainText('Looking for the other device');
+    await b.page.waitForTimeout(6000);
+    await expect(b.page.getByTestId('connection-state')).toContainText('Looking for the other device');
+    await expect(a.page.getByTestId('short-code')).toHaveText(code);
+    await b.page.getByRole('button', { name: 'Cancel' }).click();
+    await expect(b.page.getByTestId('status-pill')).toHaveText('Not connected');
+
+    // The right code still works afterwards.
+    await enterShortCode(b.page, code);
+    await expect(a.page.getByTestId('safety-code')).toBeVisible({ timeout: 60_000 });
+    await expect(b.page.getByTestId('safety-code')).toHaveText((await a.page.getByTestId('safety-code').textContent()) ?? '');
+  } finally {
+    await a.browser.close();
+    await b.browser.close();
+  }
+});
+
+/** A real JPEG with fake location, camera and comment data added, as phones do. */
+async function photoWithHiddenInfo(page: Page): Promise<string> {
+  const jpeg = await page.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 64;
+    canvas.height = 48;
+    const g = canvas.getContext('2d')!;
+    g.fillStyle = '#3a7';
+    g.fillRect(0, 0, 64, 48);
+    g.fillStyle = '#fff';
+    g.fillRect(10, 10, 20, 20);
+    const blob = await new Promise<Blob>((r) => canvas.toBlob((b) => r(b!), 'image/jpeg', 0.9));
+    return Array.from(new Uint8Array(await blob.arrayBuffer()));
+  });
+  const body = Buffer.from(jpeg);
+  expect(body[0]).toBe(0xff);
+  expect(body[1]).toBe(0xd8);
+  const segment = (marker: number, payload: Buffer) => {
+    const head = Buffer.alloc(4);
+    head[0] = 0xff;
+    head[1] = marker;
+    head.writeUInt16BE(payload.length + 2, 2);
+    return Buffer.concat([head, payload]);
+  };
+  // EXIF (big-endian TIFF) with one IFD entry: Orientation = 1, then text a phone might hold.
+  const tiff = Buffer.concat([
+    Buffer.from('MM\0*\0\0\0\x08', 'latin1'),
+    Buffer.from([0x00, 0x01, 0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
+    Buffer.from('GPS-SECRET 34.6N 70.2E CameraModel-SECRET', 'latin1'),
+  ]);
+  const exif = segment(0xe1, Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), tiff]));
+  const comment = segment(0xfe, Buffer.from('Taken at home GPS-SECRET', 'latin1'));
+  const file = path.join(TMP, 'holiday.jpg');
+  mkdirSync(TMP, { recursive: true });
+  writeFileSync(file, Buffer.concat([body.subarray(0, 2), exif, comment, body.subarray(2)]));
+  return file;
+}
+
+test('hidden photo info (location, camera, comments) is removed before sending', async () => {
+  const a = await openPeer(chromium);
+  const b = await openPeer(chromium);
+  try {
+    await connectShort(a.page, b.page);
+    await confirmBoth(a.page, b.page);
+    const photo = await photoWithHiddenInfo(a.page);
+    expect(readFileSync(photo).includes('GPS-SECRET')).toBe(true);
+    await expect(a.page.getByTestId('strip-photo-info')).toBeChecked();
+    await sendFiles(a.page, [photo]);
+    await expect(b.page.getByTestId('received-row')).toHaveCount(1);
+    await expect(a.page.getByTestId('transfer-note')).toContainText('Hidden photo info removed');
+
+    const row = b.page.getByTestId('received-row');
+    const [download] = await Promise.all([b.page.waitForEvent('download'), row.getByTestId('download').click()]);
+    const saved = path.join(TMP, `dl-${Date.now()}-holiday.jpg`);
+    await download.saveAs(saved);
+    const received = readFileSync(saved);
+    expect(received.includes('GPS-SECRET')).toBe(false);
+    expect(received.includes('Taken at home')).toBe(false);
+    expect(received.length).toBeLessThan(readFileSync(photo).length);
+    // Still a valid picture of the same size.
+    const size = await b.page.evaluate(async (bytes) => {
+      const bitmap = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: 'image/jpeg' }));
+      return [bitmap.width, bitmap.height];
+    }, Array.from(received));
+    expect(size).toEqual([64, 48]);
+
+    // With the option off, the file is sent exactly as it is.
+    await a.page.getByTestId('strip-photo-info').uncheck();
+    await sendFiles(a.page, [photo]);
+    await expect(b.page.getByTestId('received-row')).toHaveCount(2);
+    expect(await downloadAndHashFirst(b.page)).toBe(await sha256File(photo));
+  } finally {
+    await a.browser.close();
+    await b.browser.close();
+  }
+});
+
+async function downloadAndHashFirst(page: Page): Promise<string> {
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByTestId('received-row').first().getByTestId('download').click()]);
+  const saved = path.join(TMP, `dl-${Date.now()}-first`);
+  await download.saveAs(saved);
+  return sha256File(saved);
+}
+
+test('"Wipe all" disconnects and deletes everything at once', async () => {
+  const a = await openPeer(chromium);
+  const b = await openPeer(chromium);
+  try {
+    await connectShort(a.page, b.page);
+    await confirmBoth(a.page, b.page);
+    const f = makeFile('to-wipe.bin', 250_000);
+    await sendFiles(a.page, [f]);
+    await expect(b.page.getByTestId('received-row')).toHaveCount(1);
+    expect((await privateStorageContents(b.page)).length).toBeGreaterThan(0);
+
+    await b.page.getByTestId('panic').click();
+    await expect(b.page.getByTestId('status-pill')).toHaveText('Not connected');
+    await expect(b.page.getByTestId('received-row')).toHaveCount(0);
+    await expect(b.page.getByTestId('create-code')).toBeVisible();
+    expect(await privateStorageContents(b.page)).toEqual([]);
+    expect(await b.page.evaluate(() => localStorage.length)).toBe(0);
+    await expect(a.page.getByTestId('status-pill')).toHaveText('Not connected', { timeout: 30_000 });
+    await expect(a.page.getByText('The other person ended the connection.')).toBeVisible();
+  } finally {
+    await a.browser.close();
+    await b.browser.close();
+  }
+});
+
+test('the offline version works from a file on disk and loads nothing from any website', async () => {
+  test.skip(LIVE, 'uses the local test build');
+  const offline = pathToFileURL(path.resolve('dist-e2e', 'p2p-drive-offline.html')).href;
+  const a = await openPeer(chromium);
+  const b = await openPeer(chromium, offline);
+  const requests: string[] = [];
+  b.page.on('request', (r) => requests.push(r.url()));
+  try {
+    await b.page.reload();
+    await expect(b.page.getByTestId('create-code')).toBeVisible();
+    await expect(b.page.getByTestId('offline-download')).toHaveCount(0);
+    await connectShort(a.page, b.page);
+    await confirmBoth(a.page, b.page);
+    const f = makeFile('from-offline.bin', 400_000);
+    await sendFiles(b.page, [f]);
+    await expect(a.page.getByTestId('received-row')).toHaveCount(1);
+    expect(await downloadAndHash(a.page, 'from-offline.bin')).toBe(await sha256File(f));
+    const g = makeFile('to-offline.bin', 123_456);
+    await sendFiles(a.page, [g]);
+    await expect(b.page.getByTestId('received-row')).toHaveCount(1);
+    expect(await downloadAndHash(b.page, 'to-offline.bin')).toBe(await sha256File(g));
+    expect(requests.filter((u) => !u.startsWith('file:') && !u.startsWith('data:') && !u.startsWith('blob:'))).toEqual([]);
+    expect(b.errors.filter((e) => /Content Security Policy/i.test(e))).toEqual([]);
+  } finally {
+    await a.browser.close();
+    await b.browser.close();
+  }
+});

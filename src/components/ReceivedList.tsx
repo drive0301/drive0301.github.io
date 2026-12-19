@@ -39,7 +39,7 @@ export function ReceivedList() {
                   </span>
                 </span>
                 <div className="row-actions">
-                  <button type="button" className="btn btn-primary btn-sm" onClick={() => controller.downloadReceived(file.id)} data-testid="download">
+                  <button type="button" className="btn btn-primary btn-sm" onClick={() => void controller.downloadReceived(file.id)} data-testid="download">
                     <DownloadIcon size={16} /> Save
                   </button>
                   <button type="button" className="icon-btn" onClick={() => controller.removeReceived(file.id)} aria-label={`Delete ${file.name} from this page`}>

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { paddingChunks } from '../privacy/padme';
 import { TRANSFER } from '../config';
 import { AppError } from '../lib/errors';
 import { parseControlMessage, serializeControlMessage, type ControlMessage } from '../protocol/messages';
@@ -87,6 +88,15 @@ function randomFile(size: number, name = 'data.bin', type = 'application/octet-s
   return new File([bytes], name, { type });
 }
 
+async function receivedBytes(file: ReceivedFile): Promise<Uint8Array> {
+  const opened = await file.stored.open();
+  try {
+    return await bytesOf(opened.blob);
+  } finally {
+    opened.release();
+  }
+}
+
 async function bytesOf(blob: Blob): Promise<Uint8Array> {
   return new Uint8Array(await blob.arrayBuffer());
 }
@@ -115,7 +125,7 @@ describe('file transfer engine', () => {
     expect(a.manager.views()[0]).toMatchObject({ status: 'done', verified: true, bytes: file.size });
     expect(b.received).toHaveLength(1);
     expect(b.received[0]).toMatchObject({ name: 'photo.jpg', size: file.size, mime: 'image/jpeg' });
-    expect(await bytesOf(b.received[0]!.blob)).toEqual(await bytesOf(file));
+    expect(await receivedBytes(b.received[0]!)).toEqual(await bytesOf(file));
     expect(a.fatal).toEqual([]);
     expect(b.fatal).toEqual([]);
   });
@@ -127,7 +137,7 @@ describe('file transfer engine', () => {
     await settle(a, 3);
     await settle(b, 3);
     expect(b.received.map((f) => f.name)).toEqual(['one.txt', 'empty.txt', 'three.bin']);
-    for (const [i, file] of files.entries()) expect(await bytesOf(b.received[i]!.blob)).toEqual(await bytesOf(file));
+    for (const [i, file] of files.entries()) expect(await receivedBytes(b.received[i]!)).toEqual(await bytesOf(file));
   });
 
   it('does not start the next file before the receiver has finished storing the previous one', async () => {
@@ -159,8 +169,8 @@ describe('file transfer engine', () => {
     b.manager.enqueue([fb]);
     await settle(a, 2);
     await settle(b, 2);
-    expect(await bytesOf(b.received[0]!.blob)).toEqual(await bytesOf(fa));
-    expect(await bytesOf(a.received[0]!.blob)).toEqual(await bytesOf(fb));
+    expect(await receivedBytes(b.received[0]!)).toEqual(await bytesOf(fa));
+    expect(await receivedBytes(a.received[0]!)).toEqual(await bytesOf(fb));
   });
 
   it('adapts chunk size to a small peer message limit', async () => {
@@ -168,7 +178,7 @@ describe('file transfer engine', () => {
     const file = randomFile(100_000);
     a.manager.enqueue([file]);
     await settle(a);
-    expect(await bytesOf(b.received[0]!.blob)).toEqual(await bytesOf(file));
+    expect(await receivedBytes(b.received[0]!)).toEqual(await bytesOf(file));
   });
 
   it('discards a file whose bytes were altered in transit', async () => {
@@ -288,6 +298,7 @@ describe('protocol abuse by a malicious sender', () => {
     mime: '',
     chunkSize,
     chunks: Math.ceil(size / chunkSize),
+    pad: paddingChunks(Math.ceil(size / chunkSize)),
   });
   const frame = (handle: number, index: number, length: number) => {
     const buf = new ArrayBuffer(8 + length);

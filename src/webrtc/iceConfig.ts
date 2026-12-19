@@ -3,10 +3,10 @@ import { PUBLIC_STUN_SERVER, SETTINGS_STORAGE_KEY } from '../config';
 /**
  * Network settings decide which ICE servers the browser may contact.
  *
- * Default: none. With no STUN or TURN server the browser only offers its
- * local-network addresses (Chrome and Safari hide them behind random
- * ".local" mDNS names), so connections work between devices on the same
- * network, and no third party learns anything.
+ * Default: the public STUN server is ON, because the owner requires
+ * connections across networks and countries, which are impossible without
+ * one. The STUN server learns each device's public IP address, never codes
+ * or files. Turning it off limits connections to the same local network.
  */
 export interface NetworkSettings {
   /** Ask the public STUN server named in config.ts for this device's public address. */
@@ -22,7 +22,7 @@ export interface NetworkSettings {
 }
 
 export const DEFAULT_NETWORK_SETTINGS: NetworkSettings = {
-  usePublicStun: false,
+  usePublicStun: true,
   customServerUrl: '',
   customUsername: '',
   customCredential: '',
@@ -80,7 +80,7 @@ export function loadNetworkSettings(): NetworkSettings {
     const record = value as Record<string, unknown>;
     return {
       ...DEFAULT_NETWORK_SETTINGS,
-      usePublicStun: record.usePublicStun === true,
+      usePublicStun: typeof record.usePublicStun === 'boolean' ? record.usePublicStun : DEFAULT_NETWORK_SETTINGS.usePublicStun,
       customServerUrl: typeof record.customServerUrl === 'string' && record.customServerUrl.length <= 255 ? record.customServerUrl : '',
     };
   } catch {
@@ -90,7 +90,7 @@ export function loadNetworkSettings(): NetworkSettings {
 
 export function saveNetworkSettings(settings: NetworkSettings): void {
   try {
-    if (!settings.usePublicStun && settings.customServerUrl.trim() === '') {
+    if (settings.usePublicStun === DEFAULT_NETWORK_SETTINGS.usePublicStun && settings.customServerUrl.trim() === '') {
       localStorage.removeItem(SETTINGS_STORAGE_KEY);
       return;
     }
@@ -100,5 +100,14 @@ export function saveNetworkSettings(settings: NetworkSettings): void {
     );
   } catch {
     // Storage may be disabled (private mode); settings then last for this visit only.
+  }
+}
+
+/** Forget the saved network settings (panic button). */
+export function clearSavedSettings(): void {
+  try {
+    localStorage.removeItem(SETTINGS_STORAGE_KEY);
+  } catch {
+    /* storage blocked; nothing saved */
   }
 }

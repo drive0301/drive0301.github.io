@@ -1,46 +1,54 @@
 # Privacy
 
-P2P Drive does **not** make you anonymous. This page states exactly what is exchanged and with whom.
+P2P Drive hides **what** you send from everyone except the other person. It can't hide **that** two devices connected. This page says exactly who can see what.
 
-## What is exchanged when connecting
+## Short answer
 
-The invite and response codes contain:
+| Who | Can see | Can't see |
+|---|---|---|
+| **The other person** | Your IP address (the files come straight from you) | Anything you didn't send |
+| **Your Wi-Fi / office / school network, your internet provider** | The websites you load (this site, the meeting points), that your device exchanged encrypted traffic with another address, when, and roughly how much | File names, file contents, codes, the safety number |
+| **Meeting-point relays** (short codes only) | Both devices' IP addresses, that they used the same meeting place at the same time, and encrypted messages | File names, file contents, the code, the network addresses inside the messages |
+| **Google's STUN server** (on by default) | Your public IP address, when your browser asks for it | Anything else |
+| **GitHub** (hosts the website) | A normal page visit (IP address, browser, time) | Anything after the page has loaded |
+| **The makers of this app** | Nothing. There is no server of ours, no account, no logs, no analytics. | — |
+| **The computer's own administrator** (school or office PC) | Possibly everything on that computer, including the screen | — |
 
-- a random session id and a timestamp
-- DTLS certificate fingerprints (new for every connection, so they don't identify you across sessions)
-- ICE credentials (random, single-use)
-- **ICE candidates: the network addresses the other browser can try.** With default settings these are local addresses, which Chrome, Edge and Safari replace with random `*.local` names. Firefox may include your real local IP address. With STUN turned on, your **public IP address** is included too.
+## The meeting points (short codes)
 
-Anyone who sees a code (for example, the chat service you pasted it into) can read these details. No file data is ever in a code.
+When you use an 8-character code, both browsers talk to public Nostr relays for a few seconds to find each other ([SIGNALING.md](SIGNALING.md)).
 
-## Who can see your IP address
+- The messages are **encrypted with a key made from the code**. The relays see only random-looking text, all messages the same size.
+- Each message is signed by a **new one-time key**, so messages are not linked to your device.
+- **But a relay operator sees both IP addresses** connecting and using the same meeting-place id at the same time. So they can tell that those two addresses were introduced to each other. Relays may keep logs.
+- Most relays **keep the encrypted messages** for a while, and ignore the request to delete them after 10 minutes. The code protects them. Without the code they are useless, and the slow key derivation (PBKDF2, 300,000 rounds) makes guessing it expensive. Someone with very large computing power who recorded a message could in theory guess the code later (it is 39 bits). They would learn what was inside: the two devices' network addresses for that connection. They would **not** get any file: files never go through the relays, and the connection keys are gone.
+- Don't want any of this? Choose **Use long codes instead**. Then nothing goes to any relay.
 
-| Setting | The other person sees | Google sees | Your TURN server sees |
-|---|---|---|---|
-| Default (no servers) | your local-network address | — | — |
-| Google public STUN on | your public IP address | your public IP address, when the browser asks | — |
-| Your own TURN, "Relay only" | the relay's address only | — | your IP address and the traffic volume (encrypted) |
+## What the network can see, and the "hide when files are sent" option
 
-A **direct connection** means packets go straight between the two devices, so each learns the other's address. A **TURN-relayed connection** sends the encrypted packets through the relay. The relay cannot decrypt them, but it knows both endpoints and the timing and volume of traffic. The app shows which kind of route is in use once connected.
+Everything you send is inside two layers of encryption (DTLS, and AES-256-GCM with keys only the two devices have). On top of that:
 
-## What networks can see
+- **Padding.** Every message is padded, so exact file-name lengths don't show. Each file's chunk count is also padded up (Padmé padding, at most about 12% extra), so the exact file size doesn't show.
+- **"Hide when files are sent"** (on the connected screen). The app keeps a steady stream of same-size encrypted messages in both directions, about 512 KB/s, whether or not a file is moving. Real file data replaces filler, so from outside you can't tell when a file is sent or how big it is, only how long the connection stayed open. It uses about 1.8 GB per hour while connected, so it is off by default. Either person can turn it on, and it then runs in both directions.
 
-Your internet provider, Wi-Fi operator and networks along the path can see that your device exchanged UDP (or TCP) traffic with another address, and when and how much. They cannot see file names or contents: these travel inside two layers of encryption (DTLS, and AES-256-GCM with per-connection keys). Messages are padded to multiples of 256 bytes, which hides exact name lengths, but the total amount of traffic still shows roughly how large the transferred files are. If that metadata matters, use a VPN; this app does not hide it.
+The network can still see the **website names** you load (this site, the meeting points) and **that** your device is connected to another address. No code inside a web page can hide those. A VPN can.
 
-## Anonymity: what this app can and can't do
+## Hidden information in photos
 
-- **No identity anywhere:** no account, no name, no email, no phone number, no device id. Encryption keys and certificates are new for every connection, so two connections can't be linked by their keys.
-- **Nothing is kept:** codes, keys and received files live only in this tab and are deleted when it closes.
-- **But the other person sees your IP address** on a direct connection, because the files go straight to them. That is how peer-to-peer works and no setting in a static website can change it. To hide your IP address from the other person, connect both devices through a VPN, or use your own TURN server with "Relay only".
-
-Tor Browser cannot be used: it disables WebRTC.
-
-## What this website receives
-
-GitHub Pages serves the app's static files. GitHub sees the usual web request (IP address, browser, time) when you load the page, as for any website. After that, the app makes no requests to GitHub or anywhere else. There are no analytics, trackers, fonts or scripts from other sites. The Content Security Policy blocks any such request.
+Phone photos usually contain hidden data: **GPS location**, phone model, date and time, sometimes your name. With **Remove hidden photo info** (on by default) the app removes this from JPEG, PNG and WebP pictures **before** they are sent. The picture itself is not changed, and its rotation is kept. Other file types are sent exactly as they are. If a picture can't be read safely, it is sent unchanged and the app says so.
 
 ## What is stored on your device
 
-- **Network settings** in `localStorage`: whether public STUN is on, and a custom server URL. TURN usernames and passwords are never stored.
-- **Received files**, in the browser's private site storage (OPFS) or in memory until you save them, delete them, or close the tab. Leftovers from a crashed tab are deleted on the next visit.
-- Nothing else. There are no cookies, and no history is kept after the page closes.
+- **Received files** stay inside the app. They are **encrypted** (AES-256-GCM, a new key for every file, kept only in the tab's memory) in the browser's private site storage, or in memory. If the browser crashes, what is left on disk can't be read, and it is deleted on the next visit. A file is decrypted only when you press **Download**: files up to 64 MB in memory only; bigger files into a temporary copy in the browser's storage that is deleted again after a minute. The downloaded file in your Downloads folder is yours to delete.
+- **Network settings**, only if you changed them: whether STUN is on, and a custom server URL. TURN usernames and passwords are never stored.
+- Nothing else. No cookies, no history, no codes, no keys.
+
+**Wipe all** (top right) does everything at once: it ends the connection, destroys all keys, deletes all received and queued files, clears a copied code from the clipboard, removes saved settings and reloads a blank page.
+
+A code you copy is also cleared from the clipboard after 60 seconds, and as soon as the connection opens (browsers allow this only while the page is in focus). Windows clipboard history (Win+V), if you turned it on, keeps its own copy, which a web page can't clear.
+
+For no browser history at all, use a private/Incognito window.
+
+## The offline version
+
+**Download the offline version** (bottom of the page) gives you the whole app as one HTML file. Open it from your computer and it loads nothing from any website, so even the page visit doesn't appear on the network. It still uses the meeting points (short codes) and STUN, unless you turn them off. In Chrome and Edge, a page opened from disk gets no private site storage, so there the offline version keeps received files in memory (still encrypted), up to 512 MiB per file. Firefox gives it private storage, so the normal 16 GiB limit applies (checked 2026-12-20).

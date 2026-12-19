@@ -1,5 +1,6 @@
 import { PROTOCOL } from '../config';
 import { AppError } from '../lib/errors';
+import { paddingChunks } from '../privacy/padme';
 
 /**
  * Control messages sent as JSON text over the DataChannel. File bytes travel
@@ -29,6 +30,8 @@ export type ControlMessage =
       mime: string;
       chunkSize: number;
       chunks: number;
+      /** Filler chunks sent after the real ones (Padmé), so the size on the wire is only a coarse bucket. */
+      pad: number;
     }
   | { t: 'file-accept'; id: string }
   | { t: 'file-reject'; id: string; reason: RejectReason }
@@ -36,6 +39,8 @@ export type ControlMessage =
   | { t: 'file-end'; id: string; root: string }
   | { t: 'file-result'; id: string; ok: boolean }
   | { t: 'file-cancel'; id: string }
+  // Privacy: ask the other side to also send a constant stream (see controller.ts)
+  | { t: 'cover-mode'; on: boolean }
   // Orderly shutdown
   | { t: 'bye' };
 
@@ -73,6 +78,7 @@ const SCHEMAS: Record<ControlType, Record<string, FieldCheck>> = {
     mime: isText(1024),
     chunkSize: (v) => typeof v === 'number' && Number.isInteger(v) && v >= 1024 && v <= 1024 * 1024,
     chunks: isU32,
+    pad: isU32,
   },
   'file-accept': { id: isId },
   'file-reject': { id: isId, reason: (v) => typeof v === 'string' && (REJECT_REASONS as string[]).includes(v) },
@@ -80,6 +86,7 @@ const SCHEMAS: Record<ControlType, Record<string, FieldCheck>> = {
   'file-end': { id: isId, root: isHex32 },
   'file-result': { id: isId, ok: isBool },
   'file-cancel': { id: isId },
+  'cover-mode': { on: isBool },
   bye: {},
 };
 
@@ -113,6 +120,7 @@ export function parseControlMessage(text: string): ControlMessage {
     const size = record.size as number;
     const chunkSize = record.chunkSize as number;
     if (record.chunks !== Math.ceil(size / chunkSize)) throw violation('Chunk count does not match file size');
+    if (record.pad !== paddingChunks(record.chunks)) throw violation('Padding does not match the chunk count');
   }
   return record as ControlMessage;
 }

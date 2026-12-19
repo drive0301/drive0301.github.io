@@ -128,6 +128,11 @@ function HistoryRow({ transfer: t }: { transfer: TransferView }) {
           )}
         </span>
         {t.error && <span className="row-error">{t.error}</span>}
+        {t.note && (
+          <span className="row-note" data-testid="transfer-note">
+            {t.note}
+          </span>
+        )}
       </span>
     </li>
   );

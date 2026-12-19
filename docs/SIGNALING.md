@@ -4,24 +4,69 @@
 
 | Stage | What happens | Carried by |
 |---|---|---|
-| **Signaling** | The browsers exchange connection descriptions (SDP): encryption fingerprints, ICE credentials, network addresses. | Two text codes the people copy between them |
+| **Signaling** | The browsers exchange connection descriptions (SDP): encryption fingerprints, ICE credentials, network addresses. | **Short code:** encrypted messages through public meeting points (Nostr relays). **Long codes:** two text codes the people copy between them. |
 | **Peer connection** | ICE finds a network path between the browsers; DTLS sets up encryption on it. | The network, directly between the browsers (or via a TURN relay, if you set one up) |
 | **Data transfer** | Control messages and file chunks flow over one WebRTC DataChannel. | The encrypted peer connection |
 
-File contents never appear in signaling. Signaling codes never travel over the data channel.
+File contents never appear in signaling. Signaling never travels over the data channel.
 
-## Why manual signaling
+## Short codes (default)
 
-GitHub Pages serves static files only. It cannot run code, hold a WebSocket open, or pass a message from one visitor to another. Automatic peer discovery would need a separate signaling server. The project rules don't allow adding one without the owner's approval, so the app uses **manual, copy-and-paste signaling**:
+The owner asked for a code of at most 8–10 characters that can be read out on a phone call. Two browsers can't find each other by such a short code alone; something on the internet has to introduce them. After the owner approved it on 2026-12-20, the app uses **public Nostr relays** as meeting points. These are servers anyone can use, run by volunteers and companies, with no account and no setup. The project runs no server of its own.
+
+### How it works
+
+1. Person A presses **Create code**. The browser picks 8 random characters from `23456789ABCDEFGHJKMNPQRSTWXYZ` (29 symbols, about 39 bits; no 0/O, 1/I/L, U/V), shown as `K7M2-9QXA`.
+2. From the code it derives, with PBKDF2-SHA-256 (300,000 iterations) and then HKDF-SHA-256:
+   - a **meeting-place id** (64 hex characters) that the relays see, and
+   - an **AES-256-GCM key** for the meeting messages, which the relays never see.
+3. A tells B the code (call, chat, in person). B types it.
+4. Through the relays:
+   - B sends **join** (repeated every 2.5 s until answered),
+   - A replies with **offer**, which carries the same invite the long-code mode uses,
+   - B replies with **answer**, which carries the response, repeated every 3 s until the connection opens.
+5. Both browsers stop using the relays as soon as the direct connection opens. The 8-digit **safety number** check then runs exactly as in long-code mode ([SECURITY.md](SECURITY.md)).
+
+### What goes to the relays
+
+Each message is a Nostr event (`src/rendezvous/relayPool.ts`):
+
+- `kind` 21059, which relays treat as "ephemeral" (forward, don't store), but see below.
+- tags: `["x", <meeting-place id>]` and `["expiration", <now + 10 min>]`.
+- `content`: base64url(AES-256-GCM(message)). Every message is padded to the same size, so a relay can't tell a join from an offer.
+- signed with a **brand-new key for every single message** (BIP-340 Schnorr, `@noble/curves`), so the events are not linked to a device or to each other by key.
+
+The message inside is validated strictly (`src/rendezvous/crypto.ts`). Exact fields, the right sender for each type, size caps. Anything else is ignored, and then the invite/response go through the same validation as pasted long codes.
+
+### Relays used
+
+Set in `vite.config.ts`. Tested from Pakistan on 2026-12-20 (each accepted and forwarded a test event within about 0.4 s):
+
+`nos.lol`, `relay.primal.net`, `nostr.mom`, `relay.snort.social`, `offchain.pub`, `relay.nostr.net`, `nostr.oxtr.dev`, `nostr.data.haus`, `nostr.bitcoiner.social`, `relay.damus.io`
+
+The app connects to all of them at once, so it keeps working if several are down or blocked. A relay that drops the connection is reconnected after 2 s, 4 s … up to 30 s. If none can be reached within 12 seconds, the app says so and suggests long codes.
+
+**What we found when testing:** most of these relays **keep** the events for some time and **ignore the expiration tag**. That is why the content is encrypted and the id is derived with a slow hash: a stored event is useless without the code. See [PRIVACY.md](PRIVACY.md) for what a relay operator can still see.
+
+### Limits
+
+- Codes work **once**. After the first answer is accepted, the host ignores any other.
+- Codes expire after **10 minutes**.
+- The person who types the code waits up to 90 seconds for the other device; then the app explains what to check.
+- The code is a meeting place, **not** the security check. Someone who guessed a code in those 10 minutes could try to connect, but would show a different safety number.
+
+## Long codes (fallback, no meeting point)
+
+**Use long codes instead** on the start screen. Nothing goes to any relay:
 
 1. **Invite code** (person A → person B). It holds the SDP offer with all ICE candidates (gathering finishes before the code is shown, so no trickle ICE is needed), a 256-bit random session id and a timestamp.
 2. **Response code** (person B → person A). It holds the SDP answer and the same session id.
 
 Format: `P2PD1.` + base64url(deflate-raw(JSON)). Codes are usually 600–1,500 characters.
 
-### Validation of pasted codes
+### Validation of codes
 
-Every pasted code is checked before any part of it reaches `RTCPeerConnection` (`src/signaling/codec.ts`, `src/signaling/sdp.ts`):
+Every invite and response is checked before any part of it reaches `RTCPeerConnection` (`src/signaling/codec.ts`, `src/signaling/sdp.ts`). This applies both to pasted codes and to codes arriving through the meeting points:
 
 - length cap (32 KiB) before decoding, and a 64 KiB cap on the decompressed size, which stops decompression bombs
 - strict JSON schema: exact field set, types, version, 64-hex session id
@@ -31,28 +76,8 @@ Every pasted code is checked before any part of it reaches `RTCPeerConnection` (
 - SDP sanity: printable ASCII only, exactly one `m=application … webrtc-datachannel` section, ICE credentials present, a valid SHA-256 DTLS fingerprint, and the correct `a=setup` role
 - one use only: once an invite has a response applied, a second response is refused
 
-## Limitations of manual signaling
-
-- **Two copy-paste steps.** Both people need some other way to exchange text, such as a chat app or e-mail. QR codes are deliberately not used.
-- **The codes reveal network addresses.** See [PRIVACY.md](PRIVACY.md).
-- **The channel used for the codes is not trusted.** Someone who can change messages in that chat could swap the codes. This is why the safety-code check exists ([SECURITY.md](SECURITY.md)).
-- **Reconnecting means new codes.** If the connection drops, ICE restarts would need another offer/answer exchange. The app does not hide this: it shows the connection as closed, and you create a new invite. Interrupted transfers are marked failed; they do not resume.
-- **Timing.** The invite stays valid for 15 minutes. The person who joins also waits up to 15 minutes for the response to be pasted.
-
 ## Network reachability (STUN / TURN)
 
-By default the app sets **no ICE servers at all**, so it contacts no third party. Browsers then offer only local addresses. Chrome, Edge and Safari hide these behind random `.local` mDNS names. This works when both devices are on the same network.
+**STUN is on by default** (`stun:stun.l.google.com:19302`) because the owner needs connections between different networks and countries. These are impossible without it. STUN tells each browser its public address. Turning it off in **Network settings** keeps connections to the same local network.
 
-For devices on different networks, each person can choose in **Network settings**:
-
-- **Google public STUN** (`stun:stun.l.google.com:19302`), off unless ticked. It tells each browser its public address, which is enough for many home networks.
-- **Your own STUN or TURN server**: a URL, plus a username and password for TURN (kept in memory only). TURN relays the encrypted traffic when no direct path exists, for example with symmetric NAT or strict corporate firewalls. With TURN, **Relay only** hides each person's IP address from the other.
-
-## What automatic discovery would need
-
-To connect people without copy-paste, you would add one of:
-
-- **A small signaling server**: a WebSocket or HTTP relay that forwards the two codes between browsers that share a short room id. It never sees file contents. It could run on any VPS, or on a serverless platform with WebSockets.
-- **A TURN server** (for example coturn) for networks where direct connections fail. This is separate from signaling.
-
-Neither is included. Both are third-party or self-hosted infrastructure that needs the owner's approval. The protocol is ready for them: a signaling server would carry the same invite/response payloads, and the safety-code check would still be needed, because the server itself could act as a man in the middle.
+STUN is enough for most home and mobile networks. It is **not** enough when one side is behind a very strict firewall or a "symmetric" NAT (some offices, schools and mobile carriers). Then only a **TURN server** helps. It relays the encrypted traffic. You can enter your own in Network settings. With TURN, **Relay only** also hides each person's IP address from the other. No TURN server is included, because none was approved.

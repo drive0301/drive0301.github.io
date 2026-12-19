@@ -1,4 +1,5 @@
 import { useId, useRef, useState } from 'react';
+import { copyThenForget } from '../lib/clipboard';
 import { CheckIcon, CopyIcon } from './Icons';
 
 /** Read-only box showing a signaling code, with a copy button. */
@@ -8,10 +9,9 @@ export function CodeBox({ label, code, testId }: { label: string; code: string; 
   const id = useId();
 
   async function copy() {
-    try {
-      await navigator.clipboard.writeText(code);
+    if (await copyThenForget(code)) {
       setCopied('yes');
-    } catch {
+    } else {
       // Clipboard permission denied: select the text so the person can copy it manually.
       ref.current?.select();
       setCopied('failed');

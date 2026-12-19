@@ -77,6 +77,24 @@ export function SendPanel() {
         <p className="small muted">Files are read from your device only while they are being sent. Nothing is uploaded to a server.</p>
       </div>
 
+      <label className="toggle-row">
+        <input
+          type="checkbox"
+          checked={session.stripPhotoInfo}
+          onChange={(e) => controller.setStripPhotoInfo(e.target.checked)}
+          data-testid="strip-photo-info"
+        />
+        <span>
+          <strong>Remove hidden photo info</strong>
+          <span className="small muted"> Location, camera and dates are removed from JPEG, PNG and WebP photos. Other files are sent unchanged.</span>
+        </span>
+      </label>
+      {session.preparing && (
+        <p className="status-line small">
+          <span className="spinner" aria-hidden="true" /> Removing hidden photo info…
+        </p>
+      )}
+
       {(folderNote ?? session.queueMessage) && (
         <p className="inline-error" role="alert">
           {folderNote ?? session.queueMessage}
@@ -118,7 +136,7 @@ export function SendPanel() {
                 className="btn btn-primary"
                 disabled={!connected}
                 aria-describedby={connected ? undefined : hintId}
-                onClick={() => controller.sendQueued()}
+                onClick={() => void controller.sendQueued()}
                 data-testid="send-files"
               >
                 <SendIcon /> Send {session.queue.length === 1 ? 'file' : `${session.queue.length} files`}

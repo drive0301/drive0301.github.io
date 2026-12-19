@@ -9,7 +9,7 @@ const ID = '0123456789abcdef0123456789abcdef';
 
 describe('control message validation', () => {
   it('accepts a valid file offer', () => {
-    const msg = { t: 'file-offer', id: ID, handle: 1, name: 'a.txt', size: 100, mime: 'text/plain', chunkSize: 1024, chunks: 1 };
+    const msg = { t: 'file-offer', id: ID, handle: 1, name: 'a.txt', size: 100, mime: 'text/plain', chunkSize: 1024, chunks: 1, pad: 0 };
     expect(parseControlMessage(JSON.stringify(msg))).toEqual(msg);
   });
 
@@ -20,11 +20,13 @@ describe('control message validation', () => {
     ['extra field', JSON.stringify({ t: 'bye', x: 1 })],
     ['prototype key', '{"t":"bye","__proto__":{}}'],
     ['bad id', JSON.stringify({ t: 'file-accept', id: 'zz' })],
-    ['negative size', JSON.stringify({ t: 'file-offer', id: ID, handle: 1, name: 'a', size: -1, mime: '', chunkSize: 1024, chunks: 0 })],
-    ['wrong chunk count', JSON.stringify({ t: 'file-offer', id: ID, handle: 1, name: 'a', size: 5000, mime: '', chunkSize: 1024, chunks: 2 })],
-    ['huge chunk size', JSON.stringify({ t: 'file-offer', id: ID, handle: 1, name: 'a', size: 1, mime: '', chunkSize: 1e9, chunks: 1 })],
+    ['negative size', JSON.stringify({ t: 'file-offer', id: ID, handle: 1, name: 'a', size: -1, mime: '', chunkSize: 1024, chunks: 0, pad: 0 })],
+    ['wrong chunk count', JSON.stringify({ t: 'file-offer', id: ID, handle: 1, name: 'a', size: 5000, mime: '', chunkSize: 1024, chunks: 2, pad: 0 })],
+    ['huge chunk size', JSON.stringify({ t: 'file-offer', id: ID, handle: 1, name: 'a', size: 1, mime: '', chunkSize: 1e9, chunks: 1, pad: 0 })],
     ['wrong field type', JSON.stringify({ t: 'file-result', id: ID, ok: 'yes' })],
-    ['oversized message', JSON.stringify({ t: 'file-offer', id: ID, handle: 1, name: 'x'.repeat(10000), size: 1, mime: '', chunkSize: 1024, chunks: 1 })],
+    ['wrong size padding', JSON.stringify({ t: 'file-offer', id: ID, handle: 1, name: 'a', size: 9 * 1024, mime: '', chunkSize: 1024, chunks: 9, pad: 0 })],
+    ['cover-mode without flag', JSON.stringify({ t: 'cover-mode' })],
+    ['oversized message', JSON.stringify({ t: 'file-offer', id: ID, handle: 1, name: 'x'.repeat(10000), size: 1, mime: '', chunkSize: 1024, chunks: 1, pad: 0 })],
   ])('rejects %s', (_label, text) => {
     expect(() => parseControlMessage(text)).toThrow(expect.objectContaining({ code: 'protocol-violation' }) as Error);
   });
@@ -104,5 +106,24 @@ describe('SHA-256 hash list', () => {
     await expect(list.root()).rejects.toThrow();
     await list.add(new Uint8Array([1]));
     await expect(list.add(new Uint8Array([2]))).rejects.toThrow();
+  });
+});
+
+describe('Padmé size padding', () => {
+  it('matches the published examples and stays within ~12% overhead', async () => {
+    const { padme, paddingChunks } = await import('../privacy/padme');
+    expect(padme(0)).toBe(0);
+    expect(padme(1)).toBe(1);
+    expect(padme(9)).toBe(10);
+    expect(padme(100)).toBe(104);
+    expect(padme(1000)).toBe(1024);
+    for (let n = 1; n < 300_000; n += 7) {
+      const p = padme(n);
+      expect(p).toBeGreaterThanOrEqual(n);
+      expect(p / n).toBeLessThanOrEqual(1.12);
+    }
+    // Different sizes fall into the same bucket: an observer can't tell them apart.
+    expect(padme(1000)).toBe(padme(993));
+    expect(paddingChunks(9)).toBe(1);
   });
 });

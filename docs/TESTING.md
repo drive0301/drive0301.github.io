@@ -8,8 +8,8 @@ Only tests that were actually run are reported as passing.
 |---|---|---|
 | TypeScript strict type check | `npm run typecheck` | passing |
 | ESLint (typescript-eslint strict, type-aware) | `npm run lint` | passing |
-| Unit tests: 82 tests | `npm test` | passing |
-| Production build + CSP present | `npm run build` | passing |
+| Unit tests: 110 tests | `npm test` | passing |
+| Production build + CSP present, offline single-file version built with hash-based CSP | `npm run build` | passing |
 
 The unit tests cover:
 
@@ -18,11 +18,40 @@ The unit tests cover:
 - **Second encryption layer (AES-256-GCM)**: control messages and file frames round-trip in order; padding to 256-byte multiples hides name lengths; the same message never gives the same ciphertext; tampered, replayed, reordered, dropped, truncated, wrong-key and reflected messages are all refused; nothing works after the keys are destroyed.
 - **Protocol**: exact-schema validation, including a prototype-pollution key; the rate limiter; binary frames.
 - **Transfer engine** (two engines over an in-memory DataChannel-like link): a multi-chunk file arrives intact; back-to-back files with slow storage (regression test for a race found in browser testing); several files including an empty one; both directions at once; a small peer message limit; bytes altered in transit → failed and discarded; wrong announced hash → failed; cancel by the sender and by the receiver; removing a queued file; size-limit and no-space rejection; connection drop; file-name sanitising.
+- **Short codes**: 8 characters from the 29-symbol alphabet with no ambiguous characters, no repeats in 300 codes, every symbol used evenly; typing variants accepted (lower case, spaces, dashes); clear messages for wrong length and forbidden characters.
+- **Meeting messages**: same code gives the same meeting place, a different code a different one and can't decrypt; all messages the same size with no readable content; tampered, truncated, foreign and wrong-meeting-place messages refused; only the three exact message shapes accepted.
+- **Relay events**: valid NIP-01 id and BIP-340 signature; a different one-time key for every event.
+- **Meeting exchange** (host and guest over an in-memory meeting point): invite and response arrive and nothing readable passes through; a guest with a different code is ignored; only the first answer is accepted.
+- **Encrypted storage of received files**: no plain data reaches storage; each chunk carries a GCM tag; a changed byte or swapped chunks make opening fail; each file gets its own key; empty files work.
+- **Photo info removal**: JPEG EXIF/XMP/comments, PNG text and time chunks, WebP EXIF/XMP removed with orientation kept; damaged files left unchanged.
+- **Size padding**: Padmé rounding values and ≤ 12% overhead; file offers with the wrong padding count refused.
 - **Malicious sender**: unannounced data; out-of-order chunks; wrong chunk length; end marker before all chunks; ignoring flow control; a second concurrent file; replies for unknown transfers.
 
 ## Two-browser end-to-end tests
 
-`npm run test:e2e` builds the app, serves the production build, and drives **two separate browser processes** (Chromium ⇄ Chromium and Chromium ⇄ Firefox) through the real UI with no STUN/TURN server. Each peer is its own browser process with its own profile; files are created on disk, sent through the UI, downloaded on the other side, and their SHA-256 compared with the original.
+`npm run test:e2e` builds the app, serves the production build, and drives **two separate browser processes** (Chromium ⇄ Chromium and Chromium ⇄ Firefox) through the real UI. Each peer is its own browser process with its own profile. Files are created on disk, sent through the UI, downloaded on the other side, and their SHA-256 compared with the original.
+
+STUN is switched off in the tests, so the browsers connect over this machine only. Short codes use a **local test relay** (`e2e/test-relay.mjs`), which checks every event's id and signature and records what it saw. A second, unreachable relay address checks that one dead meeting point doesn't break anything. Set `E2E_BASE_URL` to run the tests against another copy instead, for example one that uses the real public relays.
+
+### Results: 2026-12-20, short codes and privacy features (Windows 11, Playwright 1.66, same machine, STUN off)
+
+**Full suite with the local test relay: 20 of 20 passed** (5.7 min). The first run of the new tests found a real weakness: after a download, the decrypted copy of a received file sat in the browser's storage for a minute. It was fixed by decrypting files up to 64 MiB in memory only, and the test now checks the storage both before and after downloading.
+
+| New test | Chromium ⇄ Chromium | Chromium ⇄ Firefox |
+|---|---|---|
+| Connect with an 8-character code (typed in lower case with a space), equal safety numbers, files both ways (90 KB text, 3 MB, 98 KB) with SHA-256 equal. Plain text not in browser storage before or after download. The relay saw only valid, same-size, unreadable events, each signed by a different key, with no code, SDP or address inside. No CSP violations. | pass | pass |
+| "Hide when files are sent": both sides show the constant stream; a 700 KB file arrives intact during it; turning it off ends it on both sides | pass | pass |
+
+| New test (Chromium) | Result |
+|---|---|
+| Wrong-length and forbidden-character codes get clear messages; a wrong but valid code finds nobody while the real code keeps waiting; cancel works; the right code still connects afterwards | pass |
+| A JPEG with fake GPS, camera and comment data arrives without them, still a valid 64×48 picture, and the sender sees "Hidden photo info removed"; with the option off it arrives byte-for-byte the same | pass |
+| "Wipe all" disconnects (the other side is told), empties the received list, leaves no files in browser storage and no saved settings | pass |
+| The offline single file, opened from disk, connects with a short code and transfers both ways, makes no requests to any website, and has no CSP violations | pass |
+
+The long-code tests from 2026-12-19 (below) were updated for the new start screen and all passed in the same run (300 MiB: 9.5 MiB/s Chromium ⇄ Chromium, 5.2 MiB/s Chromium ⇄ Firefox).
+
+**Through the real public relays:** the production build (all 10 public relays) was served locally and the short-code, photo and Wipe-all tests were run against it: **7 of 7 passed**. The two short-code connection tests were then repeated 4 times each: **8 of 8 passed**. During these runs `relay.damus.io` answered "503 unavailable"; the other relays covered for it.
 
 ### Results: 2026-12-19, after adding the second encryption layer (Windows 11, Playwright 1.66, Chromium and Firefox builds, same machine, no STUN/TURN)
 
@@ -51,6 +80,6 @@ Earlier runs found two other bugs, also fixed: the receiver reported success bef
 
 ### Not covered automatically
 
-- **Two physical devices on different networks.** The automated runs use one machine. Cross-network connections depend on NATs and firewalls; they need STUN (opt-in) and sometimes TURN. Try them manually with the live site.
+- **Two physical devices on different networks or countries.** The automated runs use one machine. Cross-network connections depend on NATs and firewalls; they need STUN (on by default) and, on very strict networks, TURN. Try them by hand with the live site.
 - **Safari / iOS.** Playwright's WebKit build is not Safari's WebRTC stack. Safari is expected to work (it supports every API used; it falls back to in-memory storage if OPFS writable streams are missing), but this has not been verified on a real device.
 - **Files above ~300 MiB, and multi-gigabyte files.** These are designed for (streamed to disk) but were not part of the automated run.

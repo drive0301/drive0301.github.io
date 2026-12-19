@@ -6,7 +6,11 @@
 |---|---|
 | Eavesdropping on the network | Two layers of encryption. WebRTC DTLS encrypts all DataChannel traffic with a fresh ECDSA P-256 certificate per connection. Inside it, every message after the safety check is sealed again with AES-256-GCM using keys from a separate ECDH exchange (below). |
 | A weakness in the browser's DTLS | The inner AES-256-GCM layer keeps file names and contents unreadable even if DTLS were broken. |
-| Traffic analysis of file names and message sizes | Every sealed message is padded to a multiple of 256 bytes. |
+| Traffic analysis of file names and message sizes | Every sealed message is padded to a multiple of 256 bytes; control messages to 1 KiB; every file chunk to the same size; each file's chunk count is padded up with Padmé (≤ 12% extra) using empty filler chunks. |
+| Traffic analysis of timing and volume | Optional constant stream ("Hide when files are sent"): fixed-size sealed messages in fixed time slots in both directions; real data replaces filler. |
+| Meeting points (relays) reading or changing the introduction | Meeting messages are AES-256-GCM encrypted with a key derived from the short code (PBKDF2-SHA-256, 300,000 rounds, then HKDF), bound to the meeting-place id, padded to one size, signed with a one-time key. A relay can drop or delay messages (denial of service) but can't read or forge them. Whatever arrives is validated like a pasted code, and the safety number still decides. |
+| Someone guessing a short code | 29⁸ ≈ 5·10¹¹ codes, valid for 10 minutes and accepted once. A correct guess only lets them try to connect; their safety number would not match. |
+| Received files read from disk (crash leftovers, other software) | Each received file is stored encrypted with its own non-extractable AES-256-GCM key that lives only in the tab's memory; chunk index as nonce, so chunks can't be swapped. Decrypted only on download: up to 64 MiB in memory only; larger files into a temporary OPFS copy deleted after 60 s. |
 | Recording traffic now and stealing keys later | Forward secrecy: both layers use ephemeral keys made for one connection and deleted when it ends. Nothing long-term exists to steal. |
 | Someone tampers with the codes while they are copied (man in the middle) | **Safety-code check** (below). Transfers stay locked until both people confirm. |
 | Someone else answers an invite | Each invite has a random 256-bit session id and accepts one response. Even then, a stranger who answers shows a different safety code, which the inviter will not confirm. |
@@ -66,14 +70,16 @@ All limits are in [`src/config.ts`](../src/config.ts).
 - Binary frames have an 8-byte header (transfer handle, chunk index). Chunk size is 64 KiB, or less if the peer's SCTP `max-message-size` is smaller.
 - The receiver accepts a frame only if the handle matches the active transfer, the index is exactly the next one, and the length is exactly what the announced size implies.
 - **Flow control:** the receiver acknowledges every 16 chunks *after* they are written to storage. The sender keeps at most 64 chunks (4 MiB) unacknowledged and pauses while the DataChannel buffer is above 4 MiB. A sender that ignores the window is disconnected.
-- **Storage:** received chunks stream into the browser's Origin Private File System (OPFS), up to 16 GiB per file, after checking `navigator.storage.estimate()`. Browsers without OPFS writable streams fall back to Blob parts in memory, limited to 512 MiB per file.
+- **Storage:** received chunks are encrypted (see the threat table) and stream into the browser's Origin Private File System (OPFS), up to 16 GiB per file, after checking `navigator.storage.estimate()`. Browsers without OPFS writable streams fall back to Blob parts in memory, limited to 512 MiB per file. Downloading a file needs room for one decrypted copy for about a minute.
 - One incoming file at a time, at most 1,000 received files per connection, 200 queued files to send.
 - A transfer fails if no progress is seen for 60 seconds.
 
 ## Credentials and cleanup
 
 - Invite and response codes, nonces, ECDH keys, session keys and the safety code exist only in memory. They are removed from the UI and from state once the channel opens or the attempt ends. They are never written to storage or logs.
-- TURN usernames and passwords are never saved. Only "use public STUN" and a custom server URL are stored, in `localStorage`.
+- TURN usernames and passwords are never saved. Only "use public STUN" and a custom server URL are stored, in `localStorage`, and only when they differ from the defaults.
+- A copied code is cleared from the clipboard after 60 seconds and when the connection opens (best effort: browsers allow clipboard writes only while the page has focus).
+- **Wipe all** ends the connection with `bye`, destroys the keys, deletes every received, queued and decrypted file, removes this tab's OPFS folder and the saved settings, clears a copied code and reloads a blank page.
 - Error messages shown to users never contain SDP, codes, nonces or stack traces. Technical causes go to the developer console only as `cause` objects.
 - On disconnect: `bye` is sent, the session keys are destroyed, the DataChannel and `RTCPeerConnection` are closed, and active transfers are failed and their partial files deleted.
 - Each tab keeps its OPFS folder under a Web Lock. Closing the tab deletes the folder; if the tab crashed, the next visit deletes folders whose lock is no longer held. Download blob URLs are revoked after 60 seconds.

@@ -40,8 +40,11 @@ jobs:
           if [ "${REPO,,}" = "${OWNER,,}.github.io" ]; then BASE="/"; else BASE="/$REPO/"; fi
           echo "Base path: $BASE"
           npx vite build --base "$BASE"
+          node scripts/make-offline.mjs dist
       - name: Check the built page carries the Content Security Policy
-        run: grep -q 'http-equiv="Content-Security-Policy"' dist/index.html
+        run: |
+          grep -q 'http-equiv="Content-Security-Policy"' dist/index.html
+          grep -q "script-src 'sha256-" dist/p2p-drive-offline.html
       - uses: actions/upload-pages-artifact@v3
         if: github.event_name != 'pull_request'
         with:

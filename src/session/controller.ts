@@ -1,14 +1,16 @@
-import { AUTH, TRANSFER } from '../config';
+import { AUTH, PRIVACY, RENDEZVOUS, SIGNALING, TRANSFER } from '../config';
 import { Authenticator, type AuthState } from '../auth/authenticator';
-import { MESSAGE_KIND, SEAL_OVERHEAD_BYTES, SecureChannel, type MessageKind } from '../auth/secureChannel';
+import { MESSAGE_KIND, SEAL_OVERHEAD_BYTES, SecureChannel, sealTargetFor, sealedWireLength, type MessageKind } from '../auth/secureChannel';
 import { utf8 } from '../lib/bytes';
 import { AppError, userMessage } from '../lib/errors';
 import { randomId } from '../lib/random';
 import { MessageRateLimiter, parseControlMessage, serializeControlMessage, type ControlMessage } from '../protocol/messages';
-import { FINAL_STATUSES, TransferManager, type ReceivedFile, type TransferView } from '../transfer/manager';
-import { openIncomingStorage, type IncomingStorage } from '../transfer/storage';
+import { FINAL_STATUSES, TransferManager, chunkSizeFor, type ReceivedFile, type TransferView } from '../transfer/manager';
+import { openIncomingStorage, storageError, type IncomingStorage, type OpenedFile } from '../transfer/storage';
+import { forgetCopiedCode } from '../lib/clipboard';
 import {
   buildRtcConfiguration,
+  clearSavedSettings,
   loadNetworkSettings,
   saveNetworkSettings,
   validateNetworkSettings,
@@ -16,6 +18,11 @@ import {
 } from '../webrtc/iceConfig';
 import { PeerLink, type Role } from '../webrtc/peerLink';
 import { readRouteInfo, type RouteInfo } from '../webrtc/routeInfo';
+import { stripMetadata } from '../privacy/stripMetadata';
+import { formatShortCode, generateShortCode, normalizeShortCode } from '../rendezvous/code';
+import { deriveMeeting } from '../rendezvous/crypto';
+import { MeetingGuest, MeetingHost } from '../rendezvous/meeting';
+import { NostrRelayPool, type RelayStatus } from '../rendezvous/relayPool';
 
 /**
  * Connection phases. The UI derives every status label from this, so it can
@@ -26,6 +33,7 @@ export type Phase =
   | 'creating-invite' // gathering network candidates for the invite
   | 'awaiting-response' // invite shown; waiting for the response code to be pasted
   | 'joining' // processing a pasted invite
+  | 'finding' // short code typed; looking for the other device through the meeting points
   | 'awaiting-connection' // response shown; waiting for the other device to connect
   | 'connecting' // response applied; ICE + DTLS in progress
   | 'verifying' // encrypted channel open; safety-code check in progress
@@ -40,6 +48,10 @@ export interface Snapshot {
   readonly phase: Phase;
   readonly role: Role | null;
   readonly inviteCode: string | null;
+  /** The 8-character code to say to the other person (short-code mode), e.g. "K7M2-9QXA". */
+  readonly shortCode: string | null;
+  /** Meeting-point (relay) reachability while a short code is in use. */
+  readonly relays: RelayStatus | null;
   readonly inviteExpiresAt: number | null;
   readonly responseCode: string | null;
   readonly auth: AuthState | null;
@@ -53,6 +65,12 @@ export interface Snapshot {
   readonly received: readonly ReceivedFile[];
   readonly settings: NetworkSettings;
   readonly storage: { mode: 'disk' | 'memory'; maxFileBytes: number } | null;
+  /** Constant-stream cover traffic: requested here, requested by the other side, and actually running. */
+  readonly cover: { local: boolean; remote: boolean; active: boolean };
+  /** Remove hidden photo information (location, camera, dates) before sending. */
+  readonly stripPhotoInfo: boolean;
+  /** True while files are being prepared (cleaned) before they are sent. */
+  readonly preparing: boolean;
 }
 
 export class SessionController {
@@ -68,6 +86,11 @@ export class SessionController {
   private outbound: Promise<void> = Promise.resolve();
   /** Plaintext bytes sealed but not yet handed to the DataChannel. */
   private pendingOutBytes = 0;
+  /** Sealed size of every file frame (real or filler), so they all look the same. */
+  private frameTarget = 0;
+  /** Constant-stream mode: messages waiting for their slot, and the slot timer. */
+  private shaped: { kind: MessageKind; data: Uint8Array }[] = [];
+  private shaperTimer: ReturnType<typeof setInterval> | null = null;
   private manager: TransferManager | null = null;
   private storage: IncomingStorage | null = null;
   private storageReady: Promise<IncomingStorage> | null = null;
@@ -78,12 +101,17 @@ export class SessionController {
   private emitTimer: ReturnType<typeof setTimeout> | null = null;
   /** Increments for every new connection attempt so stale async results are ignored. */
   private generation = 0;
+  /** The short-code exchange through the meeting points, while it runs. */
+  private meeting: { stop(): void } | null = null;
+  private meetingTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
     this.snapshot = {
       phase: 'idle',
       role: null,
       inviteCode: null,
+      shortCode: null,
+      relays: null,
       inviteExpiresAt: null,
       responseCode: null,
       auth: null,
@@ -96,6 +124,9 @@ export class SessionController {
       received: [],
       settings: loadNetworkSettings(),
       storage: null,
+      cover: { local: false, remote: false, active: false },
+      stripPhotoInfo: true,
+      preparing: false,
     };
   }
 
@@ -251,6 +282,149 @@ export class SessionController {
     }
   }
 
+  // ───────────── short codes (meeting points) ─────────────
+
+  /** Host side: make an 8-character code and wait at the meeting points. */
+  async createShortCode(): Promise<void> {
+    if (this.snapshot.phase !== 'idle') return;
+    const problem = validateNetworkSettings(this.snapshot.settings);
+    if (problem) {
+      this.set({ connectionMessage: { kind: 'error', text: problem } });
+      return;
+    }
+    const generation = ++this.generation;
+    const code = generateShortCode();
+    this.set({ phase: 'creating-invite', role: 'offerer', connectionMessage: null });
+    try {
+      await this.ensureStorage();
+      const meeting = await deriveMeeting(code);
+      if (generation !== this.generation) return;
+      const pool = new NostrRelayPool(meeting.topic, (status) => this.onRelayStatus(generation, status));
+      let resolveInvite: (invite: string) => void = () => undefined;
+      const invite = new Promise<string>((resolve) => (resolveInvite = resolve));
+      const host = new MeetingHost(pool, meeting, invite, async (response) => {
+        if (generation !== this.generation) return false;
+        const error = await this.submitResponse(response);
+        return error === null;
+      });
+      this.meeting = host;
+      pool.start();
+      this.armMeetingTimer(generation, RENDEZVOUS.relayConnectTimeoutMs, () => this.snapshot.relays?.connected === 0, NO_RELAYS);
+      const created = await PeerLink.createInvite(buildRtcConfiguration(this.snapshot.settings), this.linkEvents(generation), TRANSFER.bufferLowWaterBytes);
+      if (generation !== this.generation) {
+        created.link.close();
+        return;
+      }
+      this.link = created.link;
+      resolveInvite(created.code);
+      this.set({
+        phase: 'awaiting-response',
+        shortCode: formatShortCode(code),
+        inviteCode: created.code,
+        inviteExpiresAt: Math.min(created.expiresAt, Date.now() + RENDEZVOUS.codeLifetimeMs),
+      });
+      // Codes work for 10 minutes; after that the meeting place is abandoned.
+      this.armMeetingTimer(
+        generation,
+        Math.min(created.expiresAt - Date.now(), RENDEZVOUS.codeLifetimeMs),
+        () => this.snapshot.phase === 'awaiting-response',
+        'The code expired before the other person used it. Create a new code.',
+      );
+    } catch (error) {
+      if (generation === this.generation) this.failSetup(error);
+    }
+  }
+
+  /** Guest side: find the other device with the code they told you. Returns a user-facing error, or null. */
+  async joinWithShortCode(input: string): Promise<string | null> {
+    if (this.snapshot.phase !== 'idle') return null;
+    let code: string;
+    try {
+      code = normalizeShortCode(input);
+    } catch (error) {
+      return userMessage(error);
+    }
+    const problem = validateNetworkSettings(this.snapshot.settings);
+    if (problem) return problem;
+    const generation = ++this.generation;
+    this.set({ phase: 'finding', role: 'answerer', connectionMessage: null, shortCode: formatShortCode(code) });
+    try {
+      await this.ensureStorage();
+      const meeting = await deriveMeeting(code);
+      if (generation !== this.generation) return null;
+      const pool = new NostrRelayPool(meeting.topic, (status) => this.onRelayStatus(generation, status));
+      const guest = new MeetingGuest(
+        pool,
+        meeting,
+        async (invite) => {
+          if (generation !== this.generation) throw new AppError('cancelled', 'Cancelled.');
+          this.set({ phase: 'joining' });
+          const { link, code: response } = await PeerLink.acceptInvite(
+            invite,
+            buildRtcConfiguration(this.snapshot.settings),
+            this.linkEvents(generation),
+            TRANSFER.bufferLowWaterBytes,
+          );
+          if (generation !== this.generation) {
+            link.close();
+            throw new AppError('cancelled', 'Cancelled.');
+          }
+          this.link = link;
+          this.set({ phase: 'connecting' });
+          this.armMeetingTimer(
+            generation,
+            SIGNALING.connectTimeoutMs + 15_000,
+            () => this.snapshot.phase === 'connecting',
+            'The devices found each other but could not connect. If you are on different networks, make sure STUN is on in Network settings on both devices. Very strict networks (some offices, schools and mobile carriers) block direct connections; try another network or a phone hotspot.',
+          );
+          return response;
+        },
+        (error) => {
+          if (generation !== this.generation || (error instanceof AppError && error.code === 'cancelled')) return;
+          this.failSetup(error);
+        },
+      );
+      this.meeting = guest;
+      pool.start();
+      guest.start();
+      this.armMeetingTimer(generation, RENDEZVOUS.relayConnectTimeoutMs, () => this.snapshot.relays?.connected === 0, NO_RELAYS);
+      this.armMeetingTimer(
+        generation,
+        RENDEZVOUS.guestWaitMs,
+        () => this.snapshot.phase === 'finding',
+        'Nobody answered with this code. Check the code, and make sure the other person pressed “Create code” and still has the page open. Codes work once and expire after 10 minutes.',
+      );
+      return null;
+    } catch (error) {
+      if (generation !== this.generation) return null;
+      this.resetToIdle();
+      return userMessage(error);
+    }
+  }
+
+  private onRelayStatus(generation: number, status: RelayStatus): void {
+    if (generation !== this.generation) return;
+    this.set({ relays: status }, false);
+    if (status.failed === status.total && this.meeting) {
+      this.failSetup(new AppError('connection-failed', NO_RELAYS));
+    }
+  }
+
+  private armMeetingTimer(generation: number, ms: number, failIf: () => boolean, message: string): void {
+    const timer = setTimeout(() => {
+      if (generation === this.generation && this.meeting && failIf()) this.failSetup(new AppError('connection-timeout', message));
+    }, ms);
+    // Several timers may be armed; keep the latest handle so reset clears them via generation checks.
+    this.meetingTimer = timer;
+  }
+
+  private stopMeeting(): void {
+    this.meeting?.stop();
+    this.meeting = null;
+    if (this.meetingTimer) clearTimeout(this.meetingTimer);
+    this.meetingTimer = null;
+  }
+
   /** Abandon the current attempt or connection. */
   cancelConnection(): void {
     this.disconnect({ kind: 'info', text: 'You ended the connection.' }, true);
@@ -296,6 +470,9 @@ export class SessionController {
   private onChannelOpen(): void {
     const link = this.link;
     if (!link) return;
+    // The devices found each other; the meeting points are no longer needed.
+    this.stopMeeting();
+    void forgetCopiedCode();
     this.limiter = new MessageRateLimiter();
     const authenticator = new Authenticator({
       role: link.role,
@@ -307,7 +484,7 @@ export class SessionController {
     });
     this.authenticator = authenticator;
     // The codes are spent; remove them from memory and the screen.
-    this.set({ phase: 'verifying', inviteCode: null, inviteExpiresAt: null, responseCode: null, auth: authenticator.current });
+    this.set({ phase: 'verifying', inviteCode: null, shortCode: null, relays: null, inviteExpiresAt: null, responseCode: null, auth: authenticator.current });
     this.authTimer = setTimeout(() => {
       if (this.authenticator === authenticator && authenticator.current.phase === 'exchanging') {
         this.protocolFailure(new AppError('auth-failed', 'The security check did not finish in time. The connection was closed.'));
@@ -339,6 +516,8 @@ export class SessionController {
       // From here on every message in both directions is sealed with the session keys.
       this.channel = new SecureChannel(keys.send, keys.receive);
       authenticator.destroy();
+      const innerMax = link.maxMessageBytes - SEAL_OVERHEAD_BYTES;
+      this.frameTarget = sealTargetFor(TRANSFER.frameHeaderBytes + chunkSizeFor(innerMax));
       this.manager = new TransferManager(
         {
           sendControl: (message) => this.sendSealed(MESSAGE_KIND.control, utf8(serializeControlMessage(message))),
@@ -354,6 +533,8 @@ export class SessionController {
         },
       );
       this.set({ phase: 'connected', auth: state });
+      // Tell the other side whether this side wants the constant stream.
+      this.sendSealed(MESSAGE_KIND.control, utf8(serializeControlMessage({ t: 'cover-mode', on: this.snapshot.cover.local })));
       return;
     }
     this.set({ auth: state });
@@ -399,6 +580,7 @@ export class SessionController {
       throw new AppError('protocol-violation', 'The other device sent a message that is too large. The connection was closed.');
     }
     const { kind, data } = await channel.open(buffer);
+    if (kind === MESSAGE_KIND.cover) return; // filler: hides sizes and timing, carries nothing
     if (kind === MESSAGE_KIND.frame) {
       manager.handleBinary(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
       return;
@@ -409,10 +591,72 @@ export class SessionController {
       this.disconnect({ kind: 'info', text: 'The other person ended the connection.' }, false);
       return;
     }
+    if (message.t === 'cover-mode') {
+      this.set({ cover: { ...this.snapshot.cover, remote: message.on } });
+      this.updateShaping();
+      return;
+    }
     if (!message.t.startsWith('file-')) {
       throw new AppError('protocol-violation', 'The other device sent an unexpected message. The connection was closed.');
     }
     manager.handleControl(message);
+  }
+
+  /** Turn the person's constant-stream choice on or off (works while connected). */
+  setCoverTraffic(on: boolean): void {
+    this.set({ cover: { ...this.snapshot.cover, local: on } });
+    if (this.channel && this.manager) {
+      try {
+        this.sendSealed(MESSAGE_KIND.control, utf8(serializeControlMessage({ t: 'cover-mode', on })));
+      } catch {
+        /* closing */
+      }
+    }
+    this.updateShaping();
+  }
+
+  /**
+   * Constant-stream mode runs while either person asks for it. Every slot
+   * carries one message of exactly the frame size: the next real message if
+   * one is waiting, otherwise filler. Sending and idling look identical.
+   */
+  private updateShaping(): void {
+    const want = this.channel !== null && (this.snapshot.cover.local || this.snapshot.cover.remote);
+    if (want && !this.shaperTimer) {
+      const slotMs = Math.max(20, Math.round((sealedWireLength(0, this.frameTarget) / PRIVACY.coverBytesPerSecond) * 1000));
+      this.shaperTimer = setInterval(() => this.shaperTick(), slotMs);
+    } else if (!want && this.shaperTimer) {
+      clearInterval(this.shaperTimer);
+      this.shaperTimer = null;
+      const waiting = this.shaped;
+      this.shaped = [];
+      for (const item of waiting) {
+        this.pendingOutBytes -= item.data.byteLength;
+        this.dispatchSealed(item.kind, item.data, item.kind === MESSAGE_KIND.control ? PRIVACY.controlPadBytes : this.frameTarget);
+      }
+    }
+    if (this.snapshot.cover.active !== (this.shaperTimer !== null)) {
+      this.set({ cover: { ...this.snapshot.cover, active: this.shaperTimer !== null } });
+    }
+  }
+
+  private shaperTick(): void {
+    const link = this.link;
+    if (!link || !this.channel) return;
+    // If the network is slower than the stream, skip this slot rather than pile up.
+    if (link.bufferedAmount > 8 * this.frameTarget) return;
+    const next = this.shaped.shift();
+    try {
+      if (next) {
+        this.pendingOutBytes -= next.data.byteLength;
+        this.dispatchSealed(next.kind, next.data, this.frameTarget);
+      } else {
+        this.dispatchSealed(MESSAGE_KIND.cover, new Uint8Array(0), this.frameTarget);
+      }
+    } catch {
+      return;
+    }
+    if (this.shaped.length < 4) this.manager?.notifyDrain();
   }
 
   private sendPlain(message: ControlMessage): void {
@@ -425,12 +669,24 @@ export class SessionController {
    * depends on it).
    */
   private sendSealed(kind: MessageKind, data: Uint8Array): void {
+    if (!this.channel || !this.link) throw new AppError('disconnected', 'The connection was lost.');
+    if (this.shaperTimer) {
+      // Constant-stream mode: wait for the next slot.
+      this.shaped.push({ kind, data });
+      this.pendingOutBytes += data.byteLength;
+      return;
+    }
+    // Every frame (real or filler) is sealed at the same size; control messages are padded too.
+    this.dispatchSealed(kind, data, kind === MESSAGE_KIND.control ? PRIVACY.controlPadBytes : this.frameTarget);
+  }
+
+  private dispatchSealed(kind: MessageKind, data: Uint8Array, padTo: number): void {
     const channel = this.channel;
     const link = this.link;
     if (!channel || !link) throw new AppError('disconnected', 'The connection was lost.');
     const generation = this.generation;
     const size = data.byteLength;
-    const sealed = channel.seal(kind, data);
+    const sealed = channel.seal(kind, data, padTo);
     this.pendingOutBytes += size;
     this.outbound = this.outbound
       .then(async () => {
@@ -451,6 +707,8 @@ export class SessionController {
   }
 
   private failSetup(error: unknown): void {
+    this.generation++;
+    this.stopMeeting();
     this.link?.close();
     this.link = null;
     this.resetToIdle({ kind: 'error', text: userMessage(error) });
@@ -484,6 +742,10 @@ export class SessionController {
     // Forget the session keys. Anything still queued is dropped by the generation check.
     this.channel?.destroy();
     this.channel = null;
+    if (this.shaperTimer) clearInterval(this.shaperTimer);
+    this.shaperTimer = null;
+    this.shaped = [];
+    this.set({ cover: { ...this.snapshot.cover, remote: false, active: false } }, false);
     this.inbound = Promise.resolve();
     this.outbound = Promise.resolve();
     this.pendingOutBytes = 0;
@@ -491,6 +753,7 @@ export class SessionController {
   }
 
   private resetToIdle(message: Snapshot['connectionMessage'] = null): void {
+    this.stopMeeting();
     if (this.authTimer) clearTimeout(this.authTimer);
     if (this.statsTimer) clearInterval(this.statsTimer);
     this.authTimer = null;
@@ -499,6 +762,8 @@ export class SessionController {
       phase: 'idle',
       role: null,
       inviteCode: null,
+      shortCode: null,
+      relays: null,
       inviteExpiresAt: null,
       responseCode: null,
       auth: null,
@@ -538,10 +803,41 @@ export class SessionController {
     this.set({ queue: [], queueMessage: null });
   }
 
-  sendQueued(): void {
-    if (this.snapshot.phase !== 'connected' || !this.manager || this.snapshot.queue.length === 0) return;
-    this.manager.enqueue(this.snapshot.queue.map((item) => item.file));
-    this.set({ queue: [], queueMessage: null });
+  setStripPhotoInfo(on: boolean): void {
+    this.set({ stripPhotoInfo: on });
+  }
+
+  async sendQueued(): Promise<void> {
+    const manager = this.manager;
+    if (this.snapshot.phase !== 'connected' || !manager || this.snapshot.queue.length === 0 || this.snapshot.preparing) return;
+    const queue = this.snapshot.queue;
+    const strip = this.snapshot.stripPhotoInfo;
+    this.set({ queue: [], queueMessage: null, preparing: strip });
+    const files: File[] = [];
+    const notes: (string | null)[] = [];
+    for (const { file } of queue) {
+      if (!strip) {
+        files.push(file);
+        notes.push(null);
+        continue;
+      }
+      const result = await stripMetadata(file);
+      files.push(result.file);
+      notes.push(
+        result.cleaned
+          ? 'Hidden photo info removed (location, camera, dates)'
+          : result.kind
+            ? 'No hidden photo info found'
+            : null,
+      );
+    }
+    this.set({ preparing: false });
+    // The connection may have closed while files were being prepared.
+    if (this.manager !== manager) {
+      this.set({ queue: [...queue, ...this.snapshot.queue] });
+      return;
+    }
+    manager.enqueue(files, notes);
   }
 
   cancelTransfer(id: string): void {
@@ -557,12 +853,22 @@ export class SessionController {
 
   private hiddenTransfers = new Set<string>();
 
-  /** Make a received file available as a download with a safe name. */
-  downloadReceived(id: string): void {
+  /**
+   * Decrypt a received file and hand it to the browser as a download with a
+   * safe name. The decrypted copy is deleted again a minute later.
+   */
+  async downloadReceived(id: string): Promise<void> {
     const file = this.snapshot.received.find((item) => item.id === id);
     if (!file) return;
+    let opened: OpenedFile;
+    try {
+      opened = await file.stored.open();
+    } catch (error) {
+      this.set({ connectionMessage: { kind: 'error', text: userMessage(storageError(error)) } });
+      return;
+    }
     // Always download as opaque bytes: never let the browser render received content.
-    const url = URL.createObjectURL(new Blob([file.blob], { type: 'application/octet-stream' }));
+    const url = URL.createObjectURL(new Blob([opened.blob], { type: 'application/octet-stream' }));
     const anchor = document.createElement('a');
     anchor.href = url;
     anchor.download = file.name;
@@ -570,8 +876,35 @@ export class SessionController {
     document.body.append(anchor);
     anchor.click();
     anchor.remove();
-    // Give the browser time to start the download before releasing the URL.
-    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    // Give the browser time to start the download before releasing the URL
+    // and deleting the decrypted copy.
+    const release = () => {
+      URL.revokeObjectURL(url);
+      opened.release();
+      this.openedCopies.delete(release);
+    };
+    this.openedCopies.add(release);
+    setTimeout(release, 60_000);
+  }
+
+  private readonly openedCopies = new Set<() => void>();
+
+  /**
+   * Panic button: end the connection, destroy every key, delete every
+   * received and queued file and all app data in this browser, clear a copied
+   * code from the clipboard, then reload to a blank page.
+   */
+  async panic(): Promise<void> {
+    this.disconnect(null, true);
+    for (const release of [...this.openedCopies]) release();
+    this.pastTransfers = [];
+    this.hiddenTransfers.clear();
+    this.set({ received: [], queue: [], transfers: [], connectionMessage: null });
+    clearSavedSettings();
+    await Promise.allSettled([this.storage?.dispose() ?? Promise.resolve(), forgetCopiedCode()]);
+    this.storage = null;
+    this.storageReady = null;
+    location.replace(location.pathname + location.search);
   }
 
   removeReceived(id: string): void {
@@ -592,6 +925,9 @@ export class SessionController {
 
 /** Largest sealed message accepted: the 256 KiB DataChannel cap plus sealing overhead. */
 const MAX_SEALED_MESSAGE_BYTES = 256 * 1024 + SEAL_OVERHEAD_BYTES;
+
+const NO_RELAYS =
+  'Could not reach any meeting point. This network may block them. Try another network or your phone’s hotspot, or use “long codes” instead.';
 
 function isSupportedBrowser(): boolean {
   return (

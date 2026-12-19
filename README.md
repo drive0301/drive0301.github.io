@@ -8,32 +8,35 @@ Files travel over an encrypted WebRTC DataChannel between the two browsers. The 
 
 ## How to use it
 
-1. **Person A** clicks **Create invite** and sends the invite code to person B (chat, e-mail, anything).
-2. **Person B** clicks **Join with invite**, pastes it, and sends back the **response code**.
-3. Person A pastes the response and clicks **Connect**.
-4. Both screens show an **8-digit safety code**. Compare it on a call or in person, not in the same chat, and both click **Codes match**.
-5. Drop files and click **Send**. Either person can send. Received files are checked with SHA-256 before they can be saved.
+1. **Person A** presses **Create code** and gets an 8-character code like `K7M2-9QXA`.
+2. A tells B the code, for example on a phone call.
+3. **Person B** presses **Enter code**, types it, and presses **Connect**.
+4. Both screens show an **8-digit safety number**. Read it to each other on the call. If it matches, both press **Codes match**.
+5. Drop files and press **Send**. Either person can send. Every file is checked with SHA-256 before it can be saved.
 
-By default the app talks to **no servers at all**, which works when both devices are on the same network. For different networks, turn on the public STUN server, or add your own STUN/TURN server, under **Network settings** on both devices.
+The two devices find each other through public meeting points (Nostr relays). They only ever see encrypted messages, never files. Files go directly between the devices. **Use long codes instead** skips the meeting points entirely: the two people copy two long codes between them.
+
+STUN is on by default, so devices on different networks and in different countries can connect. Very strict networks (some offices, schools and mobile carriers) also need a TURN server, which you can add under **Network settings**.
 
 ## Features
 
-- Drag and drop or pick multiple files; review and remove them before sending
-- Chunked streaming: large files are read from disk piece by piece and written into the browser's private storage, never held whole in memory
-- Live progress, speed and time remaining; cancel from either side
-- SHA-256 integrity check on every file
-- Peer authentication with a commit-then-reveal safety code bound to the DTLS fingerprints and an ECDH key exchange
-- Two layers of encryption: DTLS, plus AES-256-GCM on every message (names, chunks, control) with per-connection keys, forward secrecy and padding
+- **8-character codes** you can say on a phone call; meeting messages encrypted with a key made from the code
+- Peer authentication with a commit-then-reveal safety number bound to the DTLS fingerprints and an ECDH key exchange
+- Two layers of encryption: DTLS, plus AES-256-GCM on every message (names, chunks, control) with per-connection keys and forward secrecy
+- Size hiding: padded messages, same-size chunks, padded chunk counts; optional constant stream that hides **when** files are sent
+- **Remove hidden photo info**: GPS location, camera and dates are stripped from JPEG, PNG and WebP before sending
+- Received files stay inside the app, **encrypted at rest** with a per-file key kept only in memory
+- **Wipe all** button: disconnect and delete everything at once; copied codes cleared from the clipboard
+- **Offline version**: the whole app as one HTML file that loads nothing from any website
+- Chunked streaming of large files (up to 16 GiB) with live progress, speed and time remaining; cancel from either side
 - Strict validation of codes and protocol messages, plus size, rate and storage limits
-- Connection status that never claims a connection before it exists; shows direct vs relayed route and DTLS details
-- Session history; nothing kept after the page closes
-- Responsive dark UI; no analytics, no tracking, strict Content Security Policy
+- No accounts, no analytics, no tracking, strict Content Security Policy
 
 ## Documentation
 
-- [Signaling approach and its limits](docs/SIGNALING.md): why the codes are copied by hand, and what automatic discovery would need
+- [Signaling](docs/SIGNALING.md): how short codes and meeting points work, long codes, STUN and TURN
 - [Security design](docs/SECURITY.md): threat model, peer authentication, integrity, resource limits, cleanup
-- [Privacy](docs/PRIVACY.md): what is exchanged, who can see your IP address, what is stored
+- [Privacy](docs/PRIVACY.md): who can see what, the meeting points, size hiding, photos, what is stored
 - [Deployment](docs/DEPLOYMENT.md): GitHub Pages setup and troubleshooting
 - [Testing](docs/TESTING.md): what was tested and how
 
@@ -47,10 +50,10 @@ npm run dev          # development server
 npm run typecheck    # TypeScript (strict)
 npm run lint         # ESLint
 npm test             # unit tests (Vitest)
-npm run build        # production build in dist/
+npm run build        # production build in dist/, plus dist/p2p-drive-offline.html
 npm run preview      # serve the production build on http://localhost:4173/
 npx playwright install chromium firefox
-npm run test:e2e     # two real browser instances connect and transfer files
+npm run test:e2e     # two real browser instances connect and transfer files (uses a local test relay)
 ```
 
 ### Code layout
@@ -59,13 +62,16 @@ npm run test:e2e     # two real browser instances connect and transfer files
 src/
   config.ts          every limit and constant in one place
   signaling/         invite/response code format and validation, SDP checks
+  rendezvous/        short codes, meeting-message encryption, Nostr relay client
   webrtc/            RTCPeerConnection + DataChannel, ICE settings, route/DTLS stats
   auth/              safety-code peer authentication
   protocol/          control-message schema, binary chunk frames
   transfer/          chunked send/receive engine, hash list, storage, file-name sanitising
   session/           controller that ties it together and feeds React
   components/        UI
-  lib/               bytes/encoding, randomness, hashing, errors
+  privacy/           photo metadata removal, Padmé padding
+  lib/               bytes/encoding, randomness, hashing, errors, clipboard
   test/              unit tests
-e2e/                 Playwright tests with two separate browser processes
+e2e/                 Playwright tests with two separate browser processes, and a local test relay
+scripts/             make-offline.mjs builds the single-file offline version
 ```

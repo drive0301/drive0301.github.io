@@ -71,6 +71,44 @@ export const TRANSFER = {
   maxMimeChars: 127,
 } as const;
 
+/**
+ * Short codes: two browsers meet through public Nostr relays (approved by the
+ * owner). Only encrypted, padded meeting messages pass through them; files
+ * never do. The relay list is set at build time (vite.config.ts).
+ */
+export const RENDEZVOUS = {
+  relays: __RELAYS__,
+  /** Ephemeral Nostr event kind (20000–29999): relays forward it and are not asked to keep it. */
+  eventKind: 21059,
+  /** A short code works for this long, and for one connection. */
+  codeLifetimeMs: 10 * 60 * 1000,
+  /** How long the person who typed a code waits for the other device to answer. */
+  guestWaitMs: 90_000,
+  /** Give up if no relay at all can be reached within this time. */
+  relayConnectTimeoutMs: 12_000,
+  /** The person typing the code repeats "I'm here" this often until the invite arrives. */
+  joinRepeatMs: 2_500,
+  /** The answer is repeated this often until the connection opens. */
+  answerRepeatMs: 3_000,
+  /** PBKDF2 iterations for turning the code into the meeting key. */
+  pbkdf2Iterations: 300_000,
+} as const;
+
+export const PRIVACY = {
+  /** Control messages are padded to a multiple of this, hiding file-name lengths. */
+  controlPadBytes: 1 * KiB,
+  /**
+   * Constant-stream mode: one fixed-size sealed message leaves at a fixed
+   * rhythm (real data, or filler when idle), so an observer can't tell when
+   * files are sent. This is the stream's speed, which is also the transfer
+   * speed limit while the mode is on (512 KiB/s is about 1.8 GB per hour).
+   */
+  coverBytesPerSecond: 512 * KiB,
+} as const;
+
+/** A copied code is wiped from the clipboard after this long (best effort). */
+export const CLIPBOARD_FORGET_MS = 60_000;
+
 export const PROTOCOL = {
   /** Largest JSON control message accepted from a peer. */
   maxControlMessageChars: 8 * KiB,
@@ -79,9 +117,10 @@ export const PROTOCOL = {
 } as const;
 
 /**
- * Optional public STUN server. It is OFF unless the user turns it on.
- * A STUN server learns the public IP address of each browser that asks it,
- * but never sees file contents or signaling codes.
+ * Public STUN server, ON by default so devices on different networks (and
+ * in different countries) can reach each other. It learns the public IP
+ * address of each browser that asks it, but never sees files or codes.
+ * People can turn it off in Network settings.
  */
 export const PUBLIC_STUN_SERVER = {
   label: 'Google public STUN',

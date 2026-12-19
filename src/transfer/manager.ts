@@ -4,10 +4,11 @@ import { AppError, userMessage } from '../lib/errors';
 import { randomId } from '../lib/random';
 import { decodeFrame, encodeFrame } from '../protocol/frames';
 import type { ControlMessage, RejectReason } from '../protocol/messages';
+import { paddingChunks } from '../privacy/padme';
 import { sanitizeFileName, sanitizeMimeType } from './filename';
 import { ChunkHashList } from './hashList';
 import { SpeedMeter } from './speed';
-import { storageError, type IncomingSink, type IncomingStorage } from './storage';
+import { storageError, type IncomingSink, type IncomingStorage, type StoredFile } from './storage';
 
 /** What the transfer engine needs from the connection. Implemented over RTCDataChannel and, in tests, in memory. */
 export interface TransferLink {
@@ -45,6 +46,8 @@ export interface TransferView {
   readonly eta: number | null;
   readonly verified: boolean;
   readonly error: string | null;
+  /** Extra information for the person, e.g. that hidden photo info was removed. */
+  readonly note: string | null;
   readonly createdAt: number;
   readonly finishedAt: number | null;
 }
@@ -54,7 +57,8 @@ export interface ReceivedFile {
   readonly name: string;
   readonly size: number;
   readonly mime: string;
-  readonly blob: Blob;
+  /** Kept encrypted until the person asks for it. */
+  readonly stored: StoredFile;
   readonly receivedAt: number;
 }
 
@@ -82,6 +86,8 @@ interface Outgoing {
   stored: number;
   chunkSize: number;
   chunks: number;
+  /** Filler chunks after the real ones (size hiding). */
+  pad: number;
   result: boolean | null;
   cancelled: 'local' | 'remote' | null;
   lastProgress: number;
@@ -93,6 +99,7 @@ interface Incoming {
   handle: number;
   chunkSize: number;
   chunks: number;
+  pad: number;
   sink: IncomingSink | null;
   hashes: ChunkHashList;
   received: number;
@@ -154,9 +161,9 @@ export class TransferManager {
     return this.receivedCount;
   }
 
-  enqueue(files: readonly File[]): void {
+  enqueue(files: readonly File[], notes: readonly (string | null)[] = []): void {
     if (this.disposed) return;
-    for (const file of files) {
+    for (const [i, file] of files.entries()) {
       const id = randomId();
       const item: Outgoing = {
         view: {
@@ -171,6 +178,7 @@ export class TransferManager {
           eta: null,
           verified: false,
           error: null,
+          note: notes[i] ?? null,
           createdAt: Date.now(),
           finishedAt: null,
         },
@@ -180,6 +188,7 @@ export class TransferManager {
         stored: 0,
         chunkSize: 0,
         chunks: 0,
+        pad: 0,
         result: null,
         cancelled: null,
         lastProgress: performance.now(),
@@ -281,10 +290,7 @@ export class TransferManager {
   }
 
   private chunkSizeForLink(): number {
-    const limit = Math.max(0, this.link.maxMessageBytes - TRANSFER.frameHeaderBytes);
-    let size = Math.min(TRANSFER.chunkBytes, limit);
-    size = Math.floor(size / 1024) * 1024;
-    return Math.max(size, Math.min(TRANSFER.minChunkBytes, limit));
+    return chunkSizeFor(this.link.maxMessageBytes);
   }
 
   private async runOutgoing(out: Outgoing): Promise<void> {
@@ -292,6 +298,7 @@ export class TransferManager {
     try {
       out.chunkSize = this.chunkSizeForLink();
       out.chunks = Math.ceil(file.size / out.chunkSize);
+      out.pad = paddingChunks(out.chunks);
       const hashes = new ChunkHashList(file.size, out.chunks);
 
       view.status = 'offered';
@@ -305,6 +312,7 @@ export class TransferManager {
         mime: file.type.slice(0, 1024),
         chunkSize: out.chunkSize,
         chunks: out.chunks,
+        pad: out.pad,
       });
       this.events.onChange();
 
@@ -333,6 +341,16 @@ export class TransferManager {
         await hashes.add(chunk);
         this.throwIfStopped(out);
         this.link.sendBinary(encodeFrame(out.handle, index, chunk));
+      }
+      // Filler chunks: empty frames that the sealed channel pads to full chunk
+      // size, so the size on the wire is only a coarse Padmé bucket.
+      const total = out.chunks + out.pad;
+      for (let index = out.chunks; index < total; index++) {
+        await this.waitFor(
+          out,
+          () => index - out.stored < TRANSFER.windowChunks && this.link.bufferedAmount() <= TRANSFER.bufferHighWaterBytes,
+        );
+        this.link.sendBinary(encodeFrame(out.handle, index, EMPTY));
       }
 
       const root = await hashes.root();
@@ -373,7 +391,7 @@ export class TransferManager {
         break;
       case 'file-ack': {
         if (out.view.status !== 'active' && out.view.status !== 'verifying') throw violation('Unexpected ack');
-        if (message.stored < out.stored || message.stored > out.chunks) throw violation('Ack out of range');
+        if (message.stored < out.stored || message.stored > out.chunks + out.pad) throw violation('Ack out of range');
         out.stored = message.stored;
         const bytes = Math.min(out.view.size, out.stored * out.chunkSize);
         out.view.bytes = bytes;
@@ -467,12 +485,14 @@ export class TransferManager {
         eta: null,
         verified: false,
         error: null,
+        note: null,
         createdAt: Date.now(),
         finishedAt: null,
       },
       handle: offer.handle,
       chunkSize: offer.chunkSize,
       chunks: offer.chunks,
+      pad: offer.pad,
       sink: null,
       hashes: new ChunkHashList(offer.size, offer.chunks),
       received: 0,
@@ -527,11 +547,22 @@ export class TransferManager {
       throw violation('Frame for no active transfer');
     }
     if (inc.ended || frame.index !== inc.received) throw violation('Frame out of order');
-    const expected = frame.index < inc.chunks - 1 ? inc.chunkSize : inc.view.size - inc.chunkSize * (inc.chunks - 1);
-    if (frame.index >= inc.chunks || frame.payload.length !== expected) throw violation('Frame has wrong length');
     if (inc.received - inc.stored >= TRANSFER.windowChunks + TRANSFER.ackEveryChunks) {
       throw violation('Sender ignored flow control');
     }
+    if (frame.index >= inc.chunks) {
+      // Filler chunk (size hiding): must be empty, is counted for flow control, never stored.
+      if (frame.index >= inc.chunks + inc.pad || frame.payload.length !== 0) throw violation('Bad filler frame');
+      inc.received++;
+      inc.writes = inc.writes.then(() => {
+        if (inc.writeError || FINAL_STATUSES.has(inc.view.status)) return;
+        inc.stored++;
+        this.ackIfDue(inc);
+      });
+      return;
+    }
+    const expected = frame.index < inc.chunks - 1 ? inc.chunkSize : inc.view.size - inc.chunkSize * (inc.chunks - 1);
+    if (frame.payload.length !== expected) throw violation('Frame has wrong length');
 
     inc.received++;
     const payload = frame.payload;
@@ -552,11 +583,15 @@ export class TransferManager {
       inc.meter.record(bytes);
       inc.view.rate = inc.meter.rate();
       inc.view.eta = inc.meter.eta(inc.view.size, bytes);
-      if (inc.stored % TRANSFER.ackEveryChunks === 0 || inc.stored === inc.chunks) {
-        this.safeSend({ t: 'file-ack', id: inc.view.id, stored: inc.stored });
-      }
+      this.ackIfDue(inc);
       this.events.onChange();
     });
+  }
+
+  private ackIfDue(inc: Incoming): void {
+    if (inc.stored % TRANSFER.ackEveryChunks === 0 || inc.stored === inc.chunks + inc.pad) {
+      this.safeSend({ t: 'file-ack', id: inc.view.id, stored: inc.stored });
+    }
   }
 
   private recentlyCancelledHandle: number | null = null;
@@ -567,14 +602,14 @@ export class TransferManager {
       if (this.finished.has(id)) return;
       throw violation('End for unknown transfer');
     }
-    if (inc.view.status !== 'active' || inc.ended || inc.received !== inc.chunks) throw violation('End before all chunks');
+    if (inc.view.status !== 'active' || inc.ended || inc.received !== inc.chunks + inc.pad) throw violation('End before all chunks');
     inc.ended = true;
     await inc.writes;
     if (FINAL_STATUSES.has(inc.view.status) || !inc.sink) return;
 
     inc.view.status = 'verifying';
     this.events.onChange();
-    let blob: Blob;
+    let stored: StoredFile;
     try {
       const root = await inc.hashes.root();
       if (!bytesEqual(root, fromHex(rootHex))) {
@@ -584,7 +619,7 @@ export class TransferManager {
       }
       // Close the stored file before reporting success, so the sender only
       // moves on to its next file once this side is ready for it.
-      blob = await inc.sink.finish();
+      stored = await inc.sink.finish();
     } catch (error) {
       this.safeSend({ t: 'file-cancel', id });
       await this.finishIncoming(inc, 'failed', userMessage(storageError(error)));
@@ -603,7 +638,7 @@ export class TransferManager {
         name: inc.view.name,
         size: inc.view.size,
         mime: inc.view.mime,
-        blob,
+        stored,
         receivedAt: Date.now(),
     });
   }
@@ -660,6 +695,16 @@ export class TransferManager {
       error instanceof AppError ? error : new AppError('protocol-violation', 'The connection was closed after an unexpected error.', { cause: error });
     this.events.onFatal(appError);
   }
+}
+
+const EMPTY = new Uint8Array(0);
+
+/** Chunk payload size used for a link whose messages may be at most `maxMessageBytes`. */
+export function chunkSizeFor(maxMessageBytes: number): number {
+  const limit = Math.max(0, maxMessageBytes - TRANSFER.frameHeaderBytes);
+  let size = Math.min(TRANSFER.chunkBytes, limit);
+  size = Math.floor(size / 1024) * 1024;
+  return Math.max(size, Math.min(TRANSFER.minChunkBytes, limit));
 }
 
 function violation(reason: string): AppError {

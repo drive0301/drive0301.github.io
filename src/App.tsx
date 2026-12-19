@@ -39,6 +39,14 @@ export function App() {
       </main>
       <footer className="footer small muted">
         Direct browser-to-browser transfer · no accounts · no cloud storage · no tracking
+        {location.protocol !== 'file:' && (
+          <>
+            {' · '}
+            <a href="./p2p-drive-offline.html" download="p2p-drive-offline.html" data-testid="offline-download">
+              Download the offline version
+            </a>
+          </>
+        )}
       </footer>
       <NetworkSettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
       <PrivacyDialog open={privacyOpen} onClose={() => setPrivacyOpen(false)} />

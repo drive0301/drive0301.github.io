@@ -2,14 +2,12 @@ import { useEffect, useState } from 'react';
 import { ConnectionPanel } from './components/ConnectionPanel';
 import { Header } from './components/Header';
 import { NetworkSettingsDialog } from './components/NetworkSettingsDialog';
-import { PrivacyDialog } from './components/PrivacyDialog';
 import { ReceivedList } from './components/ReceivedList';
 import { SendPanel } from './components/SendPanel';
 import { TransferList } from './components/TransferList';
 
 export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [privacyOpen, setPrivacyOpen] = useState(false);
 
   // A file dropped outside the drop zone would otherwise make the browser navigate to it.
   useEffect(() => {
@@ -26,7 +24,7 @@ export function App() {
 
   return (
     <div className="app">
-      <Header onOpenPrivacy={() => setPrivacyOpen(true)} />
+      <Header />
       <main className="layout">
         <div className="col-side">
           <ConnectionPanel onOpenSettings={() => setSettingsOpen(true)} />
@@ -49,7 +47,6 @@ export function App() {
         )}
       </footer>
       <NetworkSettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
-      <PrivacyDialog open={privacyOpen} onClose={() => setPrivacyOpen(false)} />
     </div>
   );
 }

@@ -14,9 +14,11 @@ import {
   loadNetworkSettings,
   saveNetworkSettings,
   validateNetworkSettings,
+  wantsBuiltInRelay,
   type NetworkSettings,
 } from '../webrtc/iceConfig';
 import { PeerLink, type Role } from '../webrtc/peerLink';
+import { builtInRelayServers } from '../webrtc/turnService';
 import { readRouteInfo, type RouteInfo } from '../webrtc/routeInfo';
 import { stripMetadata } from '../privacy/stripMetadata';
 import { formatShortCode, generateShortCode, normalizeShortCode } from '../rendezvous/code';
@@ -207,6 +209,12 @@ export class SessionController {
 
   // ───────────── connection flow ─────────────
 
+  /** ICE settings for a new connection, including the built-in relay when it is set up and wanted. */
+  private rtcConfiguration(): Promise<RTCConfiguration> {
+    const settings = this.snapshot.settings;
+    return Promise.resolve(buildRtcConfiguration(settings, wantsBuiltInRelay(settings) ? builtInRelayServers() : []));
+  }
+
   /** Sender side, step 1. */
   async createInvite(): Promise<void> {
     if (this.snapshot.phase !== 'idle') return;
@@ -220,7 +228,7 @@ export class SessionController {
     try {
       await this.ensureStorage();
       const { link, code, expiresAt } = await PeerLink.createInvite(
-        buildRtcConfiguration(this.snapshot.settings),
+        await this.rtcConfiguration(),
         this.linkEvents(generation),
         TRANSFER.bufferLowWaterBytes,
       );
@@ -264,7 +272,7 @@ export class SessionController {
       await this.ensureStorage();
       const { link, code: responseCode } = await PeerLink.acceptInvite(
         code,
-        buildRtcConfiguration(this.snapshot.settings),
+        await this.rtcConfiguration(),
         this.linkEvents(generation),
         TRANSFER.bufferLowWaterBytes,
       );
@@ -310,7 +318,7 @@ export class SessionController {
       this.meeting = host;
       pool.start();
       this.armMeetingTimer(generation, RENDEZVOUS.relayConnectTimeoutMs, () => this.snapshot.relays?.connected === 0, NO_RELAYS);
-      const created = await PeerLink.createInvite(buildRtcConfiguration(this.snapshot.settings), this.linkEvents(generation), TRANSFER.bufferLowWaterBytes);
+      const created = await PeerLink.createInvite(await this.rtcConfiguration(), this.linkEvents(generation), TRANSFER.bufferLowWaterBytes);
       if (generation !== this.generation) {
         created.link.close();
         return;
@@ -361,7 +369,7 @@ export class SessionController {
           this.set({ phase: 'joining' });
           const { link, code: response } = await PeerLink.acceptInvite(
             invite,
-            buildRtcConfiguration(this.snapshot.settings),
+            await this.rtcConfiguration(),
             this.linkEvents(generation),
             TRANSFER.bufferLowWaterBytes,
           );
@@ -533,6 +541,8 @@ export class SessionController {
         },
       );
       this.set({ phase: 'connected', auth: state });
+      // Keys exist now: start steady pacing at once if the route goes through the relay.
+      this.updateShaping();
       // Tell the other side whether this side wants the constant stream.
       this.sendSealed(MESSAGE_KIND.control, utf8(serializeControlMessage({ t: 'cover-mode', on: this.snapshot.cover.local })));
       return;
@@ -620,10 +630,30 @@ export class SessionController {
    * carries one message of exactly the frame size: the next real message if
    * one is waiting, otherwise filler. Sending and idling look identical.
    */
+  /**
+   * The shaper sends one same-size message per time slot. It runs for cover
+   * traffic (filling empty slots with filler) and, without filler, whenever
+   * the connection goes through the relay, which needs a steady pace.
+   */
   private updateShaping(): void {
-    const want = this.channel !== null && (this.snapshot.cover.local || this.snapshot.cover.remote);
+    const cover = this.snapshot.cover.local || this.snapshot.cover.remote;
+    const relayed = this.snapshot.route?.kind === 'relay';
+    const want = this.channel !== null && (cover || relayed);
+    // Cover traffic runs at its own fixed rate (never faster than the relay
+    // allows); relay pacing alone runs at the relay's safe rate.
+    const rate = cover
+      ? relayed
+        ? Math.min(PRIVACY.relayBytesPerSecond, PRIVACY.coverBytesPerSecond)
+        : PRIVACY.coverBytesPerSecond
+      : PRIVACY.relayBytesPerSecond;
+    const slotMs = Math.max(20, Math.round((sealedWireLength(0, this.frameTarget) / rate) * 1000));
+    this.shaperFiller = cover;
+    if (want && this.shaperTimer && this.shaperSlotMs !== slotMs) {
+      clearInterval(this.shaperTimer);
+      this.shaperTimer = null;
+    }
     if (want && !this.shaperTimer) {
-      const slotMs = Math.max(20, Math.round((sealedWireLength(0, this.frameTarget) / PRIVACY.coverBytesPerSecond) * 1000));
+      this.shaperSlotMs = slotMs;
       this.shaperTimer = setInterval(() => this.shaperTick(), slotMs);
     } else if (!want && this.shaperTimer) {
       clearInterval(this.shaperTimer);
@@ -635,10 +665,15 @@ export class SessionController {
         this.dispatchSealed(item.kind, item.data, item.kind === MESSAGE_KIND.control ? PRIVACY.controlPadBytes : this.frameTarget);
       }
     }
-    if (this.snapshot.cover.active !== (this.shaperTimer !== null)) {
-      this.set({ cover: { ...this.snapshot.cover, active: this.shaperTimer !== null } });
+    const active = this.shaperTimer !== null && cover;
+    if (this.snapshot.cover.active !== active) {
+      this.set({ cover: { ...this.snapshot.cover, active } });
     }
   }
+
+  private shaperSlotMs = 0;
+  /** Fill empty slots with cover messages (only when cover traffic is on). */
+  private shaperFiller = false;
 
   private shaperTick(): void {
     const link = this.link;
@@ -650,7 +685,7 @@ export class SessionController {
       if (next) {
         this.pendingOutBytes -= next.data.byteLength;
         this.dispatchSealed(next.kind, next.data, this.frameTarget);
-      } else {
+      } else if (this.shaperFiller) {
         this.dispatchSealed(MESSAGE_KIND.cover, new Uint8Array(0), this.frameTarget);
       }
     } catch {
@@ -777,7 +812,11 @@ export class SessionController {
   private startStatsPolling(): void {
     const poll = async () => {
       const report = await this.link?.stats();
-      if (report) this.set({ route: readRouteInfo(report) }, false);
+      if (!report) return;
+      const route = readRouteInfo(report);
+      const wasRelayed = this.snapshot.route?.kind === 'relay';
+      this.set({ route }, false);
+      if ((route.kind === 'relay') !== wasRelayed) this.updateShaping();
     };
     void poll();
     this.statsTimer = setInterval(() => void poll(), 3000);

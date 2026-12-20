@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { PUBLIC_STUN_SERVER } from '../config';
+import { PUBLIC_STUN_SERVER, TURN_SERVICE } from '../config';
 import { useController, useSession } from '../session/context';
 import { isTurnUrl, type NetworkSettings } from '../webrtc/iceConfig';
 import { Dialog } from './Dialog';
@@ -32,17 +32,54 @@ function SettingsForm({ initial, onClose }: { initial: NetworkSettings; onClose:
       }}
     >
       <p className="small">
-        By default this app contacts <strong>no servers at all</strong> while connecting. That works when both devices are on the same
-        network (same Wi-Fi or LAN). Both people should use the same settings.
+        These settings decide how this device reaches the other one. Files always stay encrypted, whatever you choose.
       </p>
+
+      {TURN_SERVICE && (
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={draft.privateRoute}
+            onChange={(e) => update({ privateRoute: e.target.checked })}
+            data-testid="private-route"
+          />
+          <span>
+            <strong>Private route</strong>
+            <span className="small muted block">
+              Send everything through the relay ({TURN_SERVICE.label}), like a VPN for this app. The other person never sees your IP
+              address, and your network sees only a connection to the relay. A bit slower. The relay sees IP addresses and how much data
+              passes, but never your files: they stay encrypted. To hide both people’s addresses, both turn this on.
+            </span>
+          </span>
+        </label>
+      )}
+
+      {TURN_SERVICE && !draft.privateRoute && (
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={draft.useBuiltInRelay}
+            onChange={(e) => update({ useBuiltInRelay: e.target.checked })}
+            data-testid="use-built-in-relay"
+          />
+          <span>
+            <strong>Use the relay when a direct connection is blocked</strong>
+            <span className="small muted block">
+              Some school, office and mobile networks block direct connections. Then the encrypted data goes through {TURN_SERVICE.label}
+              instead. Direct connections are always tried first.
+            </span>
+          </span>
+        </label>
+      )}
 
       <label className="check">
         <input type="checkbox" checked={draft.usePublicStun} onChange={(e) => update({ usePublicStun: e.target.checked })} data-testid="use-stun" />
         <span>
           <strong>Use {PUBLIC_STUN_SERVER.label}</strong> <code>{PUBLIC_STUN_SERVER.url}</code>
+          {draft.privateRoute && <span className="small muted"> (not used with Private route)</span>}
           <span className="small muted block">
             Helps devices on different networks find each other. The STUN server (run by Google) sees each device’s public IP address
-            but never your files or codes. Some networks still block direct connections; then only a TURN relay helps.
+            but never your files or codes. Turned off, only devices on the same local network can connect.
           </span>
         </span>
       </label>

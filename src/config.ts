@@ -104,6 +104,13 @@ export const PRIVACY = {
    * speed limit while the mode is on (512 KiB/s is about 1.8 GB per hour).
    */
   coverBytesPerSecond: 512 * KiB,
+  /**
+   * Steady sending pace when the connection goes through the free relay
+   * (ExpressTURN). The relay drops bursts, after which the data channel almost
+   * stops for a minute or more. In tests on 2026-12-20 a steady 1200 KiB/s
+   * went through smoothly and 2400 KiB/s stalled, so this stays below that.
+   */
+  relayBytesPerSecond: 1000 * KiB,
 } as const;
 
 /** A copied code is wiped from the clipboard after this long (best effort). */
@@ -126,6 +133,11 @@ export const PUBLIC_STUN_SERVER = {
   label: 'Google public STUN',
   url: 'stun:stun.l.google.com:19302',
 } as const;
+
+/** Built-in TURN relay from turn-service.json, or null when not set up. */
+export const TURN_SERVICE: { readonly iceServers: readonly RTCIceServer[]; readonly label: string } | null = __TURN_SERVICE__
+  ? { iceServers: __TURN_SERVICE__.iceServers, label: 'ExpressTURN' }
+  : null;
 
 /** localStorage key for the only data this app stores between visits (network settings, never credentials). */
 export const SETTINGS_STORAGE_KEY = 'p2p-drive.network-settings.v1';

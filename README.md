@@ -16,10 +16,11 @@ Files travel over an encrypted WebRTC DataChannel between the two browsers. The 
 
 The two devices find each other through public meeting points (Nostr relays). They only ever see encrypted messages, never files. Files go directly between the devices. **Use long codes instead** skips the meeting points entirely: the two people copy two long codes between them.
 
-STUN is on by default, so devices on different networks and in different countries can connect. Very strict networks (some offices, schools and mobile carriers) also need a TURN server, which you can add under **Network settings**.
+STUN is on by default, so devices on different networks and in different countries can connect. When a strict network (some offices, schools and mobile carriers) blocks direct connections, the encrypted data goes through a relay (ExpressTURN, about 1 MB/s) instead. **Private route** sends everything through the relay, so the other person never sees your IP address.
 
 ## Features
 
+- **Private route**: everything through a relay, like a VPN for this app; your IP address stays hidden from the other person
 - **8-character codes** you can say on a phone call; meeting messages encrypted with a key made from the code
 - Peer authentication with a commit-then-reveal safety number bound to the DTLS fingerprints and an ECDH key exchange
 - Two layers of encryption: DTLS, plus AES-256-GCM on every message (names, chunks, control) with per-connection keys and forward secrecy

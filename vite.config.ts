@@ -1,5 +1,6 @@
 /// <reference types="vitest/config" />
 import { defineConfig, type Plugin } from 'vite';
+import { readFileSync } from 'node:fs';
 import react from '@vitejs/plugin-react';
 
 /**
@@ -26,6 +27,36 @@ const RELAYS = (process.env.VITE_RELAYS ?? '')
   .map((url) => url.trim())
   .filter((url) => /^wss?:\/\/[A-Za-z0-9.\-:]+(\/[A-Za-z0-9._\-/]*)?$/.test(url));
 const relays = RELAYS.length > 0 ? RELAYS : DEFAULT_RELAYS;
+
+/**
+ * Built-in TURN relay (ExpressTURN free plan, approved by the owner on
+ * 2026-12-20). turn-service.json holds the relay's TURN-only username and
+ * password; an empty list switches the feature off. They are public by
+ * design (see src/webrtc/turnService.ts). VITE_NO_TURN=1 leaves them out,
+ * e.g. for the local end-to-end tests.
+ */
+const TURN_URL = /^turns?:[A-Za-z0-9.-]{1,253}(:\d{1,5})?(\?transport=(udp|tcp))?$/;
+
+/** Same rules as src/webrtc/turnList.ts (kept separate so the test runner doesn't load app files through this config). */
+function parseTurnServers(list: unknown[]): { urls: string; username: string; credential: string }[] {
+  return list.flatMap((entry) => {
+    if (typeof entry !== 'object' || entry === null) return [];
+    const { urls, username, credential } = entry as Record<string, unknown>;
+    if (typeof urls !== 'string' || !TURN_URL.test(urls)) return [];
+    if (typeof username !== 'string' || username.length === 0 || username.length > 256) return [];
+    if (typeof credential !== 'string' || credential.length === 0 || credential.length > 256) return [];
+    return [{ urls, username, credential }];
+  });
+}
+
+function readTurnService(): { iceServers: { urls: string; username: string; credential: string }[] } | null {
+  const raw = JSON.parse(readFileSync(new URL('./turn-service.json', import.meta.url), 'utf8')) as Record<string, unknown>;
+  const list = Array.isArray(raw.iceServers) ? raw.iceServers : [];
+  const iceServers = parseTurnServers(list);
+  if (iceServers.length !== list.length) throw new Error('turn-service.json: every entry needs a turn:/turns: url, a username and a credential');
+  return iceServers.length > 0 ? { iceServers } : null;
+}
+const turnService = process.env.VITE_NO_TURN === '1' ? null : readTurnService();
 
 /**
  * GitHub Pages cannot send HTTP headers, so the production Content Security
@@ -70,6 +101,7 @@ export default defineConfig({
   plugins: [react(), productionSecurityHeaders()],
   define: {
     __RELAYS__: JSON.stringify(relays),
+    __TURN_SERVICE__: JSON.stringify(turnService),
   },
   build: {
     target: 'es2022',

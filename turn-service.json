@@ -1,0 +1,8 @@
+{
+  "provider": "ExpressTURN",
+  "note": "TURN-only username and password for the built-in relay (free plan). Public by design: anyone can read them from the page.",
+  "iceServers": [
+    { "urls": "turn:free.expressturn.com:3478", "username": "000000002113156597", "credential": "gsmEXPQd2dqIzdIdL3dXAYSkMcg=" },
+    { "urls": "turn:free.expressturn.com:3478?transport=tcp", "username": "000000002113156597", "credential": "gsmEXPQd2dqIzdIdL3dXAYSkMcg=" }
+  ]
+}

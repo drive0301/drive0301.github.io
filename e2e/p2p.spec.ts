@@ -1,4 +1,5 @@
 import { createHash, randomFillSync } from 'node:crypto';
+import { inflateRawSync } from 'node:zlib';
 import { createReadStream, mkdirSync, openSync, readFileSync, writeFileSync, writeSync, closeSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -619,6 +620,62 @@ test('the offline version works from a file on disk and loads nothing from any w
     expect(await downloadAndHash(b.page, 'to-offline.bin')).toBe(await sha256File(g));
     expect(requests.filter((u) => !u.startsWith('file:') && !u.startsWith('data:') && !u.startsWith('blob:'))).toEqual([]);
     expect(b.errors.filter((e) => /Content Security Policy/i.test(e))).toEqual([]);
+  } finally {
+    await a.browser.close();
+    await b.browser.close();
+  }
+});
+
+/** The SDP inside a long code (P2PD1. + base64url(deflate-raw(JSON))). */
+function sdpOf(code: string): string {
+  const json = JSON.parse(inflateRawSync(Buffer.from(code.slice('P2PD1.'.length), 'base64url')).toString('utf8')) as { sdp: string };
+  return json.sdp;
+}
+
+test('Private route: only the relay address is ever shared, and files go through the relay', async () => {
+  test.skip(process.env.E2E_EXPECT_RELAY !== '1', 'needs a build with the real relay (E2E_EXPECT_RELAY=1)');
+  const a = await openPeer(chromium);
+  const b = await openPeer(process.env.E2E_RELAY_PEER === 'chromium' ? chromium : firefox);
+  try {
+    for (const peer of [a, b]) {
+      await peer.page.getByTestId('private-route-quick').check();
+      await expect(peer.page.getByTestId('network-summary')).toContainText('Private route');
+    }
+    await switchToLongCodes(a.page);
+    await switchToLongCodes(b.page);
+    await a.page.getByTestId('create-invite').click();
+    const invite = await a.page.getByTestId('invite-code').inputValue({ timeout: 30_000 });
+    await b.page.getByTestId('join-invite').click();
+    await b.page.getByTestId('invite-input').fill(invite);
+    await b.page.getByRole('button', { name: 'Join' }).click();
+    const response = await b.page.getByTestId('response-code').inputValue({ timeout: 30_000 });
+    for (const sdp of [sdpOf(invite), sdpOf(response)]) {
+      const candidates = sdp.split(/\r?\n/).filter((l) => l.startsWith('a=candidate'));
+      expect(candidates.length).toBeGreaterThan(0);
+      // Only relay addresses: no local address, no .local name, no address found via STUN.
+      for (const c of candidates) expect(c).toContain(' typ relay ');
+    }
+    await a.page.getByTestId('response-input').fill(response);
+    await a.page.getByRole('button', { name: 'Connect' }).click();
+    await expect(a.page.getByTestId('safety-code')).toBeVisible({ timeout: 60_000 });
+    await confirmBoth(a.page, b.page);
+    await expect(a.page.getByTestId('route')).toContainText('Through the relay', { timeout: 15_000 });
+    await expect(b.page.getByTestId('route')).toContainText('Through the relay', { timeout: 15_000 });
+    // Large enough that unpaced sending used to stall on the free relay.
+    const f = makeFile('via-relay.bin', 8 * 1024 * 1024 + 3);
+    const started = Date.now();
+    await sendFiles(a.page, [f]);
+    if (process.env.E2E_DEBUG === '1') {
+      for (let i = 0; i < 40; i++) {
+        const row = await a.page.getByTestId('transfer-row').first().innerText().catch(() => '-');
+        console.log(`t=${((Date.now() - started) / 1000).toFixed(1)} ${row.replace(/\s+/g, ' ')}`);
+        if ((await b.page.getByTestId('received-row').count()) > 0) break;
+        await a.page.waitForTimeout(1000);
+      }
+    }
+    await expect(b.page.getByTestId('received-row')).toHaveCount(1, { timeout: 150_000 });
+    console.log(`via relay: 8 MiB in ${((Date.now() - started) / 1000).toFixed(1)} s`);
+    expect(await downloadAndHash(b.page, 'via-relay.bin')).toBe(await sha256File(f));
   } finally {
     await a.browser.close();
     await b.browser.close();

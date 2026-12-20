@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { PUBLIC_STUN_SERVER } from '../config';
+import { PUBLIC_STUN_SERVER, TURN_SERVICE } from '../config';
 import { formatDuration } from '../lib/bytes';
 import { useController, useSession } from '../session/context';
 import type { Snapshot } from '../session/controller';
@@ -163,10 +163,30 @@ function IdleChoice() {
         </button>
       </div>
       <p className="small muted">Either person can send and receive files once connected.</p>
+      {TURN_SERVICE && <PrivateRouteToggle />}
       <button type="button" className="link-btn" onClick={() => setMode('long')} data-testid="use-long-codes">
         Use long codes instead (no meeting point)
       </button>
     </div>
+  );
+}
+
+function PrivateRouteToggle() {
+  const session = useSession();
+  const controller = useController();
+  return (
+    <label className="toggle-row">
+      <input
+        type="checkbox"
+        checked={session.settings.privateRoute}
+        onChange={(e) => controller.updateSettings({ ...session.settings, privateRoute: e.target.checked })}
+        data-testid="private-route-quick"
+      />
+      <span>
+        <strong>Private route</strong>
+        <span className="small muted"> Hide my IP address from the other person (goes through a relay, a bit slower).</span>
+      </span>
+    </label>
   );
 }
 
@@ -412,7 +432,7 @@ function routeLabel(route: RouteInfo | null): string {
     case 'internet':
       return `Direct across networks (address found via STUN)${proto}`;
     case 'relay':
-      return `Relayed through your TURN server${proto} (it sees encrypted data only)`;
+      return `Through the relay${proto} (it sees encrypted data only)`;
     case 'unknown':
       return 'Direct, peer-to-peer (details not reported by this browser)';
   }
@@ -453,13 +473,20 @@ function CancelButton() {
 function NetworkSummary({ session, onOpenSettings }: { session: Snapshot; onOpenSettings: () => void }) {
   const { settings } = session;
   const servers: string[] = [];
-  if (settings.usePublicStun && !settings.relayOnly) servers.push(PUBLIC_STUN_SERVER.label);
+  if (settings.usePublicStun && !settings.relayOnly && !settings.privateRoute) servers.push(PUBLIC_STUN_SERVER.label);
+  if (TURN_SERVICE && settings.useBuiltInRelay && !settings.privateRoute) servers.push('a relay if needed');
   if (settings.customServerUrl.trim()) servers.push(settings.customServerUrl.trim().split(':')[0]!.toUpperCase().startsWith('TURN') ? 'your TURN server' : 'your STUN server');
-  const text = servers.length === 0 ? 'Same local network only (STUN is off)' : `Using ${servers.join(' and ')}`;
+  const text = settings.privateRoute
+    ? 'Private route: everything goes through the relay; the other person can’t see your IP address'
+    : servers.length === 0
+      ? 'Same local network only (STUN is off)'
+      : `Using ${servers.join(' and ')}`;
   return (
     <footer className="network-summary">
-      <InfoIcon size={16} />
-      <span className="small">{text}</span>
+      {settings.privateRoute ? <ShieldIcon size={16} /> : <InfoIcon size={16} />}
+      <span className="small" data-testid="network-summary">
+        {text}
+      </span>
       <button type="button" className="link-btn" onClick={onOpenSettings} disabled={session.phase !== 'idle'} title={session.phase !== 'idle' ? 'Disconnect to change network settings' : undefined}>
         <SettingsIcon size={14} /> Network settings
       </button>

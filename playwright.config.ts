@@ -32,7 +32,8 @@ export default defineConfig({
     {
       command: 'npx tsc -b && npx vite build --outDir dist-e2e --emptyOutDir && node scripts/make-offline.mjs dist-e2e && npx vite preview --outDir dist-e2e --port 4174 --strictPort --host 127.0.0.1 --bypass-lock',
       url: 'http://127.0.0.1:4174/',
-      env: { VITE_RELAYS: `ws://127.0.0.1:${TEST_RELAY_PORT},ws://127.0.0.1:4189` },
+      // No built-in relay in the local tests: they connect on this machine only and use none of the monthly allowance.
+      env: { VITE_RELAYS: `ws://127.0.0.1:${TEST_RELAY_PORT},ws://127.0.0.1:4189`, VITE_NO_TURN: '1' },
       reuseExistingServer: false,
       timeout: 180_000,
     },

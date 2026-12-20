@@ -1,7 +1,6 @@
 import { APP_NAME } from '../config';
 import { useController, useSession } from '../session/context';
 import type { Phase } from '../session/controller';
-import { ShieldIcon } from './Icons';
 
 const STATUS: Record<Phase, { text: string; tone: 'off' | 'wait' | 'warn' | 'ok' }> = {
   idle: { text: 'Not connected', tone: 'off' },
@@ -15,7 +14,7 @@ const STATUS: Record<Phase, { text: string; tone: 'off' | 'wait' | 'warn' | 'ok'
   connected: { text: 'Connected · verified', tone: 'ok' },
 };
 
-export function Header({ onOpenPrivacy }: { onOpenPrivacy: () => void }) {
+export function Header() {
   const session = useSession();
   const controller = useController();
   const status = session.unstable && session.phase === 'connected' ? { text: 'Connection unstable', tone: 'warn' as const } : STATUS[session.phase];
@@ -29,9 +28,6 @@ export function Header({ onOpenPrivacy }: { onOpenPrivacy: () => void }) {
         <span className="pill-dot" aria-hidden="true" />
         {status.text}
       </div>
-      <button type="button" className="btn btn-ghost btn-sm" onClick={onOpenPrivacy}>
-        <ShieldIcon size={16} /> <span className="hide-sm">Privacy &amp; security</span>
-      </button>
       <button
         type="button"
         className="btn btn-danger btn-sm"

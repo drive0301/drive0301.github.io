@@ -80,4 +80,13 @@ Every invite and response is checked before any part of it reaches `RTCPeerConne
 
 **STUN is on by default** (`stun:stun.l.google.com:19302`) because the owner needs connections between different networks and countries. These are impossible without it. STUN tells each browser its public address. Turning it off in **Network settings** keeps connections to the same local network.
 
-STUN is enough for most home and mobile networks. It is **not** enough when one side is behind a very strict firewall or a "symmetric" NAT (some offices, schools and mobile carriers). Then only a **TURN server** helps. It relays the encrypted traffic. You can enter your own in Network settings. With TURN, **Relay only** also hides each person's IP address from the other. No TURN server is included, because none was approved.
+STUN is enough for most home and mobile networks. It is **not** enough when one side is behind a very strict firewall or a "symmetric" NAT (some offices, schools and mobile carriers). Then only a **TURN relay** helps: it passes the encrypted traffic between the two devices.
+
+**Built-in relay (ExpressTURN free plan, approved by the owner on 2026-12-20).** `turn-service.json` holds the relay's TURN-only username and password (`turn:free.expressturn.com:3478`, UDP and TCP); an empty list switches the feature off. They are built into the page, so the browser never contacts the relay company's website, only the relay itself. ExpressTURN says its free plan allows 1 TB a month.
+
+**Tested on 2026-12-20 from this network:** ExpressTURN and Metered Open Relay were both tried. Both drop traffic that comes in bursts, after which the data channel almost stops for a minute or more. Sent at a steady pace, ExpressTURN carried 1.13 MiB/s (it stalled at 2.4 MiB/s); Metered carried 0.39 MiB/s and stalled at 1.2 MiB/s. ExpressTURN was chosen. When the route goes through the relay, the app therefore sends at a steady 1,000 KiB/s (`PRIVACY.relayBytesPerSecond`). ExpressTURN answered only on port 3478, so a network that blocks that port can't use it.
+
+- **Default:** the relay is a fallback. ICE tries direct routes first and uses the relay only when they fail.
+- **Private route:** relay only (`iceTransportPolicy: 'relay'`), no STUN. The connection description then holds only the relay's address, so the other person never learns this device's IP address. If the relay can't be reached, the app refuses to connect instead of falling back to a direct connection.
+
+You can also enter your own STUN or TURN server in Network settings. With your own TURN, **Relay only** works like Private route.

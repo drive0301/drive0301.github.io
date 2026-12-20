@@ -9,10 +9,21 @@ P2P Drive hides **what** you send from everyone except the other person. It can'
 | **The other person** | Your IP address (the files come straight from you) | Anything you didn't send |
 | **Your Wi-Fi / office / school network, your internet provider** | The websites you load (this site, the meeting points), that your device exchanged encrypted traffic with another address, when, and roughly how much | File names, file contents, codes, the safety number |
 | **Meeting-point relays** (short codes only) | Both devices' IP addresses, that they used the same meeting place at the same time, and encrypted messages | File names, file contents, the code, the network addresses inside the messages |
-| **Google's STUN server** (on by default) | Your public IP address, when your browser asks for it | Anything else |
+| **Google's STUN server** (on by default; not used with Private route) | Your public IP address, when your browser asks for it | Anything else |
+| **The relay, ExpressTURN** (only when a direct connection is blocked, or always with Private route) | Both IP addresses, when, and how much encrypted data passes | File names, file contents, codes |
 | **GitHub** (hosts the website) | A normal page visit (IP address, browser, time) | Anything after the page has loaded |
 | **The makers of this app** | Nothing. There is no server of ours, no account, no logs, no analytics. | — |
 | **The computer's own administrator** (school or office PC) | Possibly everything on that computer, including the screen | — |
+
+## Private route
+
+Turn on **Private route** (start screen or Network settings) and everything goes through the relay, like a VPN for this app only:
+
+- The other person sees only the relay's address, **never your IP address**. To hide both people's addresses, both turn it on.
+- Your network sees a connection to the relay (encrypted, usually on port 443, like secure web traffic), not to the other person.
+- The relay company (ExpressTURN) sees both IP addresses and the amount of data, but not the files: they stay double-encrypted.
+- If the relay can't be reached, nothing is sent. The app never falls back to a direct connection on its own.
+- It's slower than a direct connection (about 1 MB/s in tests), and the free relay allows 1 TB a month for everyone using this site together (ExpressTURN's own figure).
 
 ## The meeting points (short codes)
 

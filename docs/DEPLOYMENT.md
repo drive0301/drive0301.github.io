@@ -1,6 +1,6 @@
 # Deployment to GitHub Pages
 
-The repository only stores source code. The workflow in `.github/workflows/deploy.yml` builds the static site and publishes it to GitHub Pages over HTTPS. No secrets, environment variables or other services are involved.
+The repository only stores source code. The workflow in `.github/workflows/deploy.yml` builds the static site and publishes it to GitHub Pages over HTTPS. No secrets or environment variables are involved. `turn-service.json` holds the built-in relay's TURN-only username and password (ExpressTURN free plan). They are visible in the page by design (see [SIGNALING.md](SIGNALING.md)); never put any account password or secret key in this project.
 
 ## One-time setup
 
@@ -39,4 +39,5 @@ npm run preview        # http://localhost:4173/
 | Pages tab shows no deployment | **Source** is not set to **GitHub Actions** (step 2). |
 | `deploy` job: "Resource not accessible by integration" | The repository or organisation restricts Actions permissions. Allow workflows to use the `pages` and `id-token` permissions. |
 | Devices never connect | They are on different networks without STUN/TURN. See [SIGNALING.md](SIGNALING.md#network-reachability-stun--turn). Both people must turn on the same option. |
-| Connects at home but not on a work network | Firewalls that block UDP or use symmetric NAT need a TURN server. |
+| Connects at home but not on a work network | Firewalls that block UDP or use symmetric NAT need the relay. Check that `turn-service.json` is filled in and the relay option is on. |
+| Private route never connects | The relay's username/password in `turn-service.json` changed, the free monthly allowance is used up (check the ExpressTURN account), or the network blocks port 3478. Turn Private route off to connect directly. |

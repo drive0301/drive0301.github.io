@@ -8,7 +8,7 @@ Only tests that were actually run are reported as passing.
 |---|---|---|
 | TypeScript strict type check | `npm run typecheck` | passing |
 | ESLint (typescript-eslint strict, type-aware) | `npm run lint` | passing |
-| Unit tests: 110 tests | `npm test` | passing |
+| Unit tests: 115 tests | `npm test` | passing |
 | Production build + CSP present, offline single-file version built with hash-based CSP | `npm run build` | passing |
 
 The unit tests cover:
@@ -32,6 +32,23 @@ The unit tests cover:
 `npm run test:e2e` builds the app, serves the production build, and drives **two separate browser processes** (Chromium ⇄ Chromium and Chromium ⇄ Firefox) through the real UI. Each peer is its own browser process with its own profile. Files are created on disk, sent through the UI, downloaded on the other side, and their SHA-256 compared with the original.
 
 STUN is switched off in the tests, so the browsers connect over this machine only. Short codes use a **local test relay** (`e2e/test-relay.mjs`), which checks every event's id and signature and records what it saw. A second, unreachable relay address checks that one dead meeting point doesn't break anything. Set `E2E_BASE_URL` to run the tests against another copy instead, for example one that uses the real public relays.
+
+### Results: 2026-12-20 (night), built-in relay and Private route
+
+Two free relays were measured from this network with two WebRTC connections in one browser, relay only, sending 6–12 MiB:
+
+| Relay | Sent in bursts | Steady 400 KiB/s | Steady 1,200 KiB/s | Steady 2,400 KiB/s |
+|---|---|---|---|---|
+| Metered Open Relay | stalls (almost nothing for 30 s+) | 0.39 MiB/s | stalls | — |
+| ExpressTURN | stalls | 0.39 MiB/s | 1.13 MiB/s | stalls |
+
+ExpressTURN was chosen, and the app sends at a steady 1,000 KiB/s whenever the route goes through the relay. Metered also failed to connect in 1 of 2 app tests here, partly during a short DNS outage on this network.
+
+`E2E_EXPECT_RELAY=1` runs the **Private route** test against a build with the real relay: both people turn on Private route; the invite and the response must contain **only** relay addresses (`typ relay`, no local, `.local` or STUN addresses); the route must show "Through the relay"; an 8 MiB file must arrive with an equal SHA-256.
+
+- First runs found two bugs, both fixed: (1) unpaced sending stalled on the relay ("the transfer stalled"); (2) a pacing formula mistake capped relayed transfers at 512 KiB/s.
+- After the fixes, against the production build served locally, the Private route test was repeated 3 times per browser pair: **6 of 6 passed**. Chromium ⇄ Firefox took 12.6–13.2 s for 8 MiB, including about 3 s to offer and accept the file (about 0.8 MiB/s). Chromium ⇄ Chromium took 12.7 and 13.1 s, and once 50.5 s: the relay slowed down mid-transfer and the transfer recovered and finished intact.
+- In the same session, the full local suite passed (20 of 20; the relay test is skipped without the real relay), and the short-code, photo and Wipe-all tests passed 7 of 7 on the production build with the public meeting points.
 
 ### Results: 2026-12-20, short codes and privacy features (Windows 11, Playwright 1.66, same machine, STUN off)
 

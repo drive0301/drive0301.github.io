@@ -1,6 +1,6 @@
 # Privacy
 
-P2P Drive hides **what** you send from everyone except the other person. It can't hide **that** two devices connected. This page says exactly who can see what.
+Git IO hides **what** you send from everyone except the other person. It can't hide **that** two devices connected. This page says exactly who can see what.
 
 ## Short answer
 

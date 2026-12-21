@@ -599,7 +599,7 @@ test('"Wipe all" disconnects and deletes everything at once', async () => {
 
 test('the offline version works from a file on disk and loads nothing from any website', async () => {
   test.skip(LIVE, 'uses the local test build');
-  const offline = pathToFileURL(path.resolve('dist-e2e', 'p2p-drive-offline.html')).href;
+  const offline = pathToFileURL(path.resolve('dist-e2e', 'git-io-offline.html')).href;
   const a = await openPeer(chromium);
   const b = await openPeer(chromium, offline);
   const requests: string[] = [];

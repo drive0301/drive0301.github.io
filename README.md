@@ -1,4 +1,4 @@
-# P2P Drive
+# Git IO
 
 Send files straight from one browser to another. No accounts, no uploads, no cloud storage.
 
@@ -51,7 +51,7 @@ npm run dev          # development server
 npm run typecheck    # TypeScript (strict)
 npm run lint         # ESLint
 npm test             # unit tests (Vitest)
-npm run build        # production build in dist/, plus dist/p2p-drive-offline.html
+npm run build        # production build in dist/, plus dist/git-io-offline.html
 npm run preview      # serve the production build on http://localhost:4173/
 npx playwright install chromium firefox
 npm run test:e2e     # two real browser instances connect and transfer files (uses a local test relay)

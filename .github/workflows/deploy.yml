@@ -44,7 +44,7 @@ jobs:
       - name: Check the built page carries the Content Security Policy
         run: |
           grep -q 'http-equiv="Content-Security-Policy"' dist/index.html
-          grep -q "script-src 'sha256-" dist/p2p-drive-offline.html
+          grep -q "script-src 'sha256-" dist/git-io-offline.html
       - uses: actions/upload-pages-artifact@v3
         if: github.event_name != 'pull_request'
         with:

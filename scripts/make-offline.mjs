@@ -3,7 +3,7 @@
 // any website when it is opened, so the network never sees the site's name.
 //
 // Usage: node scripts/make-offline.mjs [buildDir]   (default: dist)
-// Output: <buildDir>/p2p-drive-offline.html
+// Output: <buildDir>/git-io-offline.html
 //
 // The script and style are inlined and the Content Security Policy allows
 // exactly those two by their SHA-256 hashes, so no other code can run.
@@ -53,5 +53,5 @@ let out = html
   .replace(/<script type="module"[^>]*><\/script>/, () => `<script type="module">${js}</script>`);
 if (out.includes(jsName) || out.includes(cssName)) throw new Error('A file reference was left in the offline page');
 
-writeFileSync(path.join(dir, 'p2p-drive-offline.html'), out);
-console.log(`offline version: ${path.join(dir, 'p2p-drive-offline.html')} (${Math.round(out.length / 1024)} KiB)`);
+writeFileSync(path.join(dir, 'git-io-offline.html'), out);
+console.log(`offline version: ${path.join(dir, 'git-io-offline.html')} (${Math.round(out.length / 1024)} KiB)`);

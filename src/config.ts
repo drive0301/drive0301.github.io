@@ -7,7 +7,7 @@ const KiB = 1024;
 const MiB = 1024 * KiB;
 const GiB = 1024 * MiB;
 
-export const APP_NAME = 'P2P Drive';
+export const APP_NAME = 'Git IO';
 
 /** Version tag carried in every signaling code and protocol hello. */
 export const PROTOCOL_VERSION = 1;

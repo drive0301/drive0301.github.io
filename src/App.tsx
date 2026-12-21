@@ -40,7 +40,7 @@ export function App() {
         {location.protocol !== 'file:' && (
           <>
             {' · '}
-            <a href="./p2p-drive-offline.html" download="p2p-drive-offline.html" data-testid="offline-download">
+            <a href="./git-io-offline.html" download="git-io-offline.html" data-testid="offline-download">
               Download the offline version
             </a>
           </>

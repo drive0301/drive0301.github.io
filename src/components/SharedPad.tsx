@@ -29,7 +29,7 @@ import { usePadView } from '../pad/usePadView';
 import padEditorCss from '../styles/pad-editor.css?inline';
 import { useSession } from '../session/context';
 import { useNow } from './hooks';
-import { CheckIcon, CopyIcon, LockIcon, PadIcon, SaveIcon, TrashIcon, WrapIcon } from './Icons';
+import { CheckIcon, CopyIcon, PadIcon, SaveIcon, TrashIcon, WrapIcon } from './Icons';
 
 /** The other person's cursor and selection, drawn inside the editor. */
 const setFriend = StateEffect.define<{ anchor: number; head: number } | null>();
@@ -133,7 +133,6 @@ export default function SharedPad() {
   const editorRef = useRef<EditorView | null>(null);
   const languageSlot = useRef(new Compartment());
   const wrapSlot = useRef(new Compartment());
-  const editableSlot = useRef(new Compartment());
   const [wrap, setWrap] = useState(true);
   const [position, setPosition] = useState({ line: 1, col: 1 });
   const [friendLine, setFriendLine] = useState<number | null>(null);
@@ -145,8 +144,7 @@ export default function SharedPad() {
   // Create the editor for this connection's pad.
   useEffect(() => {
     const host = hostRef.current;
-    if (!pad || !host) return;
-    const live = pad.getView().live;
+    if (!host) return;
     const { shadow, container } = editorRoot(host);
     const editor = new EditorView({
       parent: container,
@@ -176,7 +174,6 @@ export default function SharedPad() {
           privateInput,
           languageSlot.current.of(languageExtension(pad.getView().language)),
           wrapSlot.current.of(EditorView.lineWrapping),
-          editableSlot.current.of([EditorView.editable.of(live), EditorState.readOnly.of(!live)]),
           // Keep the pad under its size limit (the other side's edits always apply).
           EditorState.transactionFilter.of((tr) => {
             if (!tr.docChanged || tr.annotation(ySyncAnnotation) !== undefined) return tr;
@@ -221,15 +218,10 @@ export default function SharedPad() {
     };
   }, [pad]);
 
-  // Language (shared by both people), read-only after the connection ends.
+  // Language (shared by both people while connected).
   useEffect(() => {
     editorRef.current?.dispatch({ effects: languageSlot.current.reconfigure(languageExtension(view.language)) });
   }, [view.language]);
-  useEffect(() => {
-    editorRef.current?.dispatch({
-      effects: editableSlot.current.reconfigure([EditorView.editable.of(view.live), EditorState.readOnly.of(!view.live)]),
-    });
-  }, [view.live]);
   useEffect(() => {
     editorRef.current?.dispatch({ effects: wrapSlot.current.reconfigure(wrap ? EditorView.lineWrapping : []) });
   }, [wrap]);
@@ -250,29 +242,10 @@ export default function SharedPad() {
     return () => clearTimeout(timer);
   }, [copied]);
 
-  if (!pad) {
-    return (
-      <section className="card pad-card" aria-labelledby="pad-title">
-        <header className="card-head">
-          <PadIcon />
-          <h2 id="pad-title">Shared pad</h2>
-        </header>
-        <div className="pad-empty">
-          <LockIcon size={28} />
-          <p className="pad-empty-title">Connect first</p>
-          <p className="small muted">
-            Then you and your friend can type together here, live. The text goes only between your two devices,
-            double-encrypted, and is never saved anywhere.
-          </p>
-        </div>
-      </section>
-    );
-  }
-
   const typing = view.live && view.remoteEditAt > 0 && now - view.remoteEditAt < 2500;
 
   function save() {
-    const text = editorRef.current?.state.doc.toString() ?? pad?.text.toJSON() ?? '';
+    const text = editorRef.current?.state.doc.toString() ?? pad.text.toJSON();
     const url = URL.createObjectURL(new Blob([text], { type: 'application/octet-stream' }));
     const anchor = document.createElement('a');
     anchor.href = url;
@@ -301,9 +274,9 @@ export default function SharedPad() {
             Live · end-to-end encrypted
           </span>
         ) : (
-          <span className="pill pad-status" data-testid="pad-status">
+          <span className="pill pill-wait pad-status" data-testid="pad-status">
             <span className="pill-dot" />
-            Ended · read-only
+            Only on this device
           </span>
         )}
       </header>
@@ -313,7 +286,6 @@ export default function SharedPad() {
           <span className="visually-hidden">Language</span>
           <select
             value={view.language}
-            disabled={!view.live}
             onChange={(e) => pad.setLanguage(e.target.value as PadLanguage)}
             data-testid="pad-language"
           >
@@ -346,7 +318,7 @@ export default function SharedPad() {
         <button
           type="button"
           className={`btn btn-sm ${confirmClear ? 'btn-danger' : 'btn-danger-ghost'}`}
-          disabled={!view.live || view.chars === 0}
+          disabled={view.chars === 0}
           onClick={() => {
             if (!confirmClear) {
               setConfirmClear(true);
@@ -355,11 +327,11 @@ export default function SharedPad() {
             setConfirmClear(false);
             pad.clear();
           }}
-          title="Delete all text for both of you (Ctrl+Z brings it back)"
+          title={view.live ? 'Delete all text for both of you (Ctrl+Z brings it back)' : 'Delete all text (Ctrl+Z brings it back)'}
           data-testid="pad-clear"
         >
           <TrashIcon size={16} />
-          <span>{confirmClear ? 'Clear for both?' : <span className="hide-sm">Clear</span>}</span>
+          <span>{confirmClear ? (view.live ? 'Clear for both?' : 'Clear all?') : <span className="hide-sm">Clear</span>}</span>
         </button>
       </div>
 
@@ -378,7 +350,9 @@ export default function SharedPad() {
             {typing ? 'Friend is typing…' : friendLine !== null ? `Friend is on line ${friendLine}` : 'Friend is here'}
           </span>
         )}
-        <span className="pad-statusbar-end muted">{note ?? (view.live ? 'Not saved anywhere' : 'Connection ended. Save the text if you need it; a new connection starts an empty pad.')}</span>
+        <span className="pad-statusbar-end muted" data-testid="pad-note">
+          {note ?? (view.live ? 'Not saved anywhere' : 'Not connected: only you see this. A new connection starts an empty pad, so save first if you need it.')}
+        </span>
       </footer>
     </section>
   );

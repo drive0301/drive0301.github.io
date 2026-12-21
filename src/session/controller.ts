@@ -74,8 +74,8 @@ export interface Snapshot {
   readonly stripPhotoInfo: boolean;
   /** True while files are being prepared (cleaned) before they are sent. */
   readonly preparing: boolean;
-  /** Shared pad of the current (or last) connection. Text lives in memory only. */
-  readonly pad: PadSession | null;
+  /** The pad: shared while connected, local otherwise. Text lives in memory only. */
+  readonly pad: PadSession;
 }
 
 export class SessionController {
@@ -132,7 +132,7 @@ export class SessionController {
       cover: { local: false, remote: false, active: false },
       stripPhotoInfo: true,
       preparing: false,
-      pad: null,
+      pad: new PadSession(null),
     };
   }
 
@@ -544,8 +544,8 @@ export class SessionController {
           onFatal: (error) => this.protocolFailure(error),
         },
       );
-      // A fresh, empty shared pad for every connection; the last one's text is forgotten.
-      this.snapshot.pad?.destroy();
+      // A fresh, empty shared pad for every connection; the old text is forgotten.
+      this.snapshot.pad.destroy();
       const pad = new PadSession((data) => this.sendSealed(MESSAGE_KIND.pad, data));
       this.set({ phase: 'connected', auth: state, pad });
       pad.start();
@@ -601,7 +601,7 @@ export class SessionController {
     if (kind === MESSAGE_KIND.cover) return; // filler: hides sizes and timing, carries nothing
     if (kind === MESSAGE_KIND.pad) {
       const pad = this.snapshot.pad;
-      if (!pad?.getView().live) {
+      if (!pad.getView().live) {
         throw new AppError('protocol-violation', 'The other device sent unexpected data. The connection was closed.');
       }
       pad.handle(data);
@@ -795,8 +795,8 @@ export class SessionController {
     }
     this.authenticator?.destroy();
     this.authenticator = null;
-    // The pad's text stays on screen (read-only) until the next connection or Wipe all.
-    this.snapshot.pad?.detach();
+    // The pad's text stays (local only, still editable) until the next connection or Wipe all.
+    this.snapshot.pad.detach();
     // Forget the session keys. Anything still queued is dropped by the generation check.
     this.channel?.destroy();
     this.channel = null;
@@ -961,8 +961,8 @@ export class SessionController {
     for (const release of [...this.openedCopies]) release();
     this.pastTransfers = [];
     this.hiddenTransfers.clear();
-    this.snapshot.pad?.destroy();
-    this.set({ received: [], queue: [], transfers: [], connectionMessage: null, pad: null });
+    this.snapshot.pad.destroy();
+    this.set({ received: [], queue: [], transfers: [], connectionMessage: null, pad: new PadSession(null) });
     clearSavedSettings();
     await Promise.allSettled([this.storage?.dispose() ?? Promise.resolve(), forgetCopiedCode()]);
     this.storage = null;

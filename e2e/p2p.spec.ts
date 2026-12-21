@@ -3,7 +3,7 @@ import { inflateRawSync } from 'node:zlib';
 import { createReadStream, mkdirSync, openSync, readFileSync, writeFileSync, writeSync, closeSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { chromium, firefox, expect, test, type Browser, type BrowserType, type Page } from '@playwright/test';
+import { chromium, devices, firefox, expect, test, type Browser, type BrowserType, type Page } from '@playwright/test';
 
 /** Set E2E_BASE_URL to run against a deployed copy, e.g. the live site. */
 const BASE = process.env.E2E_BASE_URL ?? 'http://127.0.0.1:4174/';
@@ -704,9 +704,9 @@ async function padText(page: Page): Promise<string> {
   });
 }
 
-async function openPad(page: Page) {
+async function openPad(page: Page, status = 'Live') {
   await page.getByTestId('tab-pad').click();
-  await expect(page.getByTestId('pad-status')).toContainText('Live');
+  await expect(page.getByTestId('pad-status')).toContainText(status);
 }
 
 async function typeInPad(page: Page, text: string, at: 'end' | 'start' = 'end') {
@@ -719,9 +719,17 @@ test('shared pad: live typing both ways, merging, language, friend cursor, clear
   const a = await openPeer(chromium);
   const b = await openPeer(firefox);
   try {
+    // Without a connection the pad works on this device only.
+    await openPad(a.page, 'Only on this device');
+    await typeInPad(a.page, 'private draft');
+    await expect.poll(() => padText(a.page)).toBe('private draft');
+    await a.page.getByTestId('tab-files').click();
+
     await connectShort(a.page, b.page);
     await confirmBoth(a.page, b.page);
+    // A new connection starts a new, empty pad: the draft is gone and never reaches B.
     await openPad(a.page);
+    await expect.poll(() => padText(a.page)).toBe('');
 
     // The editor's own styles work under the strict Content Security Policy.
     const scrollerDisplay = await a.page.evaluate(() => getComputedStyle(document.querySelector('[data-testid="pad-editor"]')!.shadowRoot!.querySelector('.cm-scroller')!).display);
@@ -783,15 +791,77 @@ test('shared pad: live typing both ways, merging, language, friend cursor, clear
       expect(await privateStorageContents(p)).toEqual([]);
     }
 
-    // After the connection ends the text stays visible but read-only.
+    // After the connection ends the text stays, and can still be edited on this device only.
     await a.page.getByTestId('disconnect').click();
-    await expect(b.page.getByTestId('pad-status')).toContainText('Ended', { timeout: 30_000 });
-    await expect(b.page.locator('.cm-content')).toHaveAttribute('contenteditable', 'false');
+    await expect(b.page.getByTestId('pad-status')).toContainText('Only on this device', { timeout: 30_000 });
     expect(await padText(b.page)).toContain('hello from A');
+    await typeInPad(b.page, ' (my note)');
+    await expect.poll(() => padText(b.page)).toContain('(my note)');
+    expect(await padText(a.page)).not.toContain('(my note)');
+
+    // Connecting again wipes both pads and starts a fresh shared one.
+    await a.page.getByTestId('tab-files').click();
+    await b.page.getByTestId('tab-files').click();
+    await connectShort(a.page, b.page);
+    await confirmBoth(a.page, b.page);
+    await openPad(a.page);
+    await openPad(b.page);
+    expect(await padText(a.page)).toBe('');
+    expect(await padText(b.page)).toBe('');
+    await typeInPad(b.page, 'fresh start');
+    await expect.poll(() => padText(a.page)).toBe('fresh start');
 
     for (const p of [a, b]) expect(p.errors.filter((e) => /Content Security Policy|Refused to /.test(e))).toEqual([]);
   } finally {
     await a.browser.close();
     await b.browser.close();
+  }
+});
+
+test('shared pad on a phone: touch typing, toolbar and layout fit the screen', async () => {
+  const phone = await chromium.launch();
+  const phoneContext = await phone.newContext({ ...devices['Pixel 7'], acceptDownloads: true });
+  if (process.env.E2E_STUN !== 'on') {
+    await phoneContext.addInitScript(() => {
+      if (sessionStorage.getItem('e2e-settings') === null) {
+        sessionStorage.setItem('e2e-settings', 'set');
+        localStorage.setItem('p2p-drive.network-settings.v1', JSON.stringify({ usePublicStun: false, customServerUrl: '' }));
+      }
+    });
+  }
+  const m = await phoneContext.newPage();
+  await m.goto(BASE);
+  const desk = await openPeer(chromium);
+  try {
+    // Before connecting the phone can type locally.
+    await m.getByTestId('tab-pad').tap();
+    await expect(m.getByTestId('pad-status')).toContainText('Only on this device');
+    await m.locator('[data-testid="pad-editor"] .cm-content').tap();
+    await m.keyboard.type('note on my phone');
+    await expect.poll(() => padText(m)).toBe('note on my phone');
+    await m.getByTestId('tab-files').tap();
+
+    await connectShort(desk.page, m);
+    await confirmBoth(desk.page, m);
+    await m.getByTestId('tab-pad').tap();
+    await expect(m.getByTestId('pad-status')).toContainText('Live');
+    await expect.poll(() => padText(m)).toBe('');
+    await openPad(desk.page);
+    await m.locator('[data-testid="pad-editor"] .cm-content').tap();
+    await m.keyboard.type('typed on the phone');
+    await expect.poll(() => padText(desk.page)).toBe('typed on the phone');
+    await typeInPad(desk.page, ' + desktop');
+    await expect.poll(() => padText(m)).toBe('typed on the phone + desktop');
+
+    // Nothing sticks out of the phone screen.
+    const overflow = await m.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(overflow).toBeLessThanOrEqual(0);
+    const box = await m.getByTestId('pad-editor').boundingBox();
+    expect(box && box.width).toBeGreaterThan(300);
+    expect(box && box.height).toBeGreaterThan(300);
+    for (const id of ['pad-language', 'pad-save', 'pad-clear']) await expect(m.getByTestId(id)).toBeInViewport({ ratio: 0.9 });
+  } finally {
+    await phone.close();
+    await desk.browser.close();
   }
 });

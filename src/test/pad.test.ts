@@ -175,6 +175,23 @@ describe('shared pad', () => {
     expect(b.text.toJSON()).toBe('friend ');
   });
 
+  it('without a connection the pad works locally and sends nothing', () => {
+    const local = new PadSession(null);
+    expect(local.getView().live).toBe(false);
+    local.start();
+    local.text.insert(0, 'draft');
+    local.setLanguage('markdown');
+    local.setLocalCursor({ anchor: 1, head: 3 });
+    vi.advanceTimersByTime(PAD.flushMs * 3);
+    expect(local.text.toJSON()).toBe('draft');
+    expect(local.getView().language).toBe('markdown');
+    expect(local.getView().chars).toBe(5);
+    local.clear();
+    expect(local.text.toJSON()).toBe('');
+    local.handle(new Uint8Array([3, 1, 2, 3])); // ignored: not connected
+    local.destroy();
+  });
+
   it('after the connection ends nothing more is sent or accepted', () => {
     const { a, b, toB, settle } = pair();
     a.start();

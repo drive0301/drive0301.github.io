@@ -107,8 +107,9 @@ export default defineConfig({
     target: 'es2022',
     sourcemap: false,
     modulePreload: { polyfill: false },
-    // The lazily loaded editor (CodeMirror, all languages) is about 1 MB before compression.
-    chunkSizeWarningLimit: 1100,
+    // The lazily loaded editor (CodeMirror, all languages) is about 1 MB before
+    // compression; the one-file offline build is about 1.5 MB.
+    chunkSizeWarningLimit: 1600,
     // The website loads the shared-pad editor only when it is opened. The
     // offline version (scripts/make-offline.mjs) needs everything in one file.
     ...(process.env.OFFLINE_SINGLE_FILE === '1' ? { rolldownOptions: { output: { codeSplitting: false } } } : {}),

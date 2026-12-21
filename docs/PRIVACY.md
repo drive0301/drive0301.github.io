@@ -49,7 +49,9 @@ The network can still see the **website names** you load (this site, the meeting
 The shared pad is a live text editor for the two connected people. Compared with a server-based pad such as Rustpad (checked 2026-12-22 from its source code: every keystroke goes to its server as plain text, documents are saved to a database with no delete, anyone with the link can read and edit):
 
 - **No server sees the text.** It travels only between your two devices, inside both encryption layers, after the safety-number check.
-- **Never saved.** The text lives only in the tab's memory. It is not written to disk, browser storage or any server. When the connection ends, it stays on screen (read-only) until you connect again, press **Wipe all**, or close the tab. **Save** writes a file only when you press it.
+- **Never saved.** The text lives only in the tab's memory. It is not written to disk, browser storage or any server. **Save** writes a file only when you press it.
+- **Without a connection** the pad still works, on your device only: you can read and type, and nothing is sent. When a connection ends, the text stays and you can keep editing it.
+- **Every new connection starts a new, empty pad.** The old text is wiped first, so text from before never reaches the next person. **Wipe all** and closing the tab also erase it.
 - **No names.** Nothing about you is sent: no name, colour or account. The other person is simply "Friend" on your screen, and you are "Friend" on theirs.
 - **Your browser can't read it either.** Spellcheck, autocorrect, Chrome's writing suggestions and page translation are switched off in the pad (some of these send text to Google or Microsoft), and so are Grammarly and LanguageTool.
 - **Typing rhythm.** Typing is sent in batches at most every 150 ms, padded like other messages, so single keystrokes aren't sent one by one. Someone watching the network can still see roughly *when* someone is typing, unless **Hide when files are sent** is on.

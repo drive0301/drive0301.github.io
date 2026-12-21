@@ -12,6 +12,9 @@ import { isPadLanguage, type PadLanguage } from './languages';
  * - Every pad message travels inside the encrypted connection (DTLS plus the
  *   AES-256-GCM layer, sealed as MESSAGE_KIND.pad), after the safety-number
  *   check. Nothing is ever written to disk, browser storage or any server.
+ * - Without a connection the pad is local: you can read and type, nothing is
+ *   sent. A new connection always starts a new, empty pad (the controller
+ *   throws the old one away), so old text never reaches a new person.
  * - No names, colours or IDs are exchanged. The other person is "Friend" on
  *   your screen and you are "Friend" on theirs.
  * - Local typing is collected and sent at most every PAD.flushMs, and every
@@ -38,7 +41,7 @@ export interface RemoteCursor {
 }
 
 export interface PadView {
-  /** True while connected: edits are shared. False after the connection ended (read-only). */
+  /** True while connected: edits are shared. False without a connection: local only, still editable. */
   readonly live: boolean;
   readonly language: PadLanguage;
   readonly chars: number;
@@ -68,8 +71,9 @@ export class PadSession {
   private stateSeen = false;
   private readonly limiter = new MessageRateLimiter(PAD.maxMessagesPerSecond);
 
-  constructor(private readonly send: (data: Uint8Array) => void) {
-    this.view = { live: true, language: 'plain', chars: 0, remoteEditAt: 0, remoteCursor: null, version: 0 };
+  /** Pass `send` for a pad shared over a connection; null for a local pad. */
+  constructor(private readonly send: ((data: Uint8Array) => void) | null) {
+    this.view = { live: send !== null, language: 'plain', chars: 0, remoteEditAt: 0, remoteCursor: null, version: 0 };
     this.doc.on('update', (update: Uint8Array, origin: unknown) => {
       if (origin === REMOTE || !this.view.live) return;
       this.pending.push(update);
@@ -100,17 +104,18 @@ export class PadSession {
 
   /** Tell the other side what this side already has; it answers with what's missing. */
   start(): void {
+    if (!this.view.live) return;
     this.sendNow(prefixed(TYPE.state, Y.encodeStateVector(this.doc)));
   }
 
   setLanguage(language: PadLanguage): void {
-    if (!this.view.live || language === this.view.language) return;
+    if (language === this.view.language) return;
     this.meta.set('lang', language);
   }
 
-  /** Remove all text for both people (can be undone). */
+  /** Remove all text, for both people when connected (can be undone). */
   clear(): void {
-    if (!this.view.live || this.text.length === 0) return;
+    if (this.text.length === 0) return;
     this.text.delete(0, this.text.length);
   }
 
@@ -147,7 +152,7 @@ export class PadSession {
     return { anchor: Math.min(anchor.index, max), head: Math.min(head.index, max) };
   }
 
-  /** The connection ended: stop sharing. The text stays on screen, read-only. */
+  /** The connection ended: stop sharing. The text stays, and can still be edited locally. */
   detach(): void {
     if (!this.view.live) return;
     if (this.flushTimer) clearTimeout(this.flushTimer);
@@ -201,7 +206,7 @@ export class PadSession {
 
   private sendNow(data: Uint8Array): void {
     try {
-      this.send(data);
+      this.send?.(data);
     } catch {
       // The connection is closing; the controller detaches the pad.
     }

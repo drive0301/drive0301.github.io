@@ -13,7 +13,7 @@ Files travel over an encrypted WebRTC DataChannel between the two browsers. The 
 3. **Person B** presses **Enter code**, types it, and presses **Connect**.
 4. Both screens show an **8-digit safety number**. Read it to each other on the call. If it matches, both press **Codes match**.
 5. Drop files and press **Send**. Either person can send. Every file is checked with SHA-256 before it can be saved.
-6. Or open **Shared pad** and type together, live. Both people see each other's text and cursor as they type.
+6. Or open **Shared pad** and type together, live. Both people see each other's text and cursor as they type. Without a connection the pad works on your device only; every new connection starts a new, empty pad.
 
 The two devices find each other through public meeting points (Nostr relays). They only ever see encrypted messages, never files. Files go directly between the devices. **Use long codes instead** skips the meeting points entirely: the two people copy two long codes between them.
 

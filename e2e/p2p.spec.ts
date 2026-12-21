@@ -618,6 +618,12 @@ test('the offline version works from a file on disk and loads nothing from any w
     await sendFiles(a.page, [g]);
     await expect(b.page.getByTestId('received-row')).toHaveCount(1);
     expect(await downloadAndHash(b.page, 'to-offline.bin')).toBe(await sha256File(g));
+    // The shared pad works in the offline file too (its strict policy allows only the inlined code).
+    await openPad(a.page);
+    await openPad(b.page);
+    await typeInPad(b.page, 'typed offline');
+    await expect.poll(() => padText(a.page)).toBe('typed offline');
+    expect(await b.page.evaluate(() => getComputedStyle(document.querySelector('[data-testid="pad-editor"]')!.shadowRoot!.querySelector('.cm-scroller')!).display)).toBe('flex');
     expect(requests.filter((u) => !u.startsWith('file:') && !u.startsWith('data:') && !u.startsWith('blob:'))).toEqual([]);
     expect(b.errors.filter((e) => /Content Security Policy/i.test(e))).toEqual([]);
   } finally {
@@ -676,6 +682,114 @@ test('Private route: only the relay address is ever shared, and files go through
     await expect(b.page.getByTestId('received-row')).toHaveCount(1, { timeout: 150_000 });
     console.log(`via relay: 8 MiB in ${((Date.now() - started) / 1000).toFixed(1)} s`);
     expect(await downloadAndHash(b.page, 'via-relay.bin')).toBe(await sha256File(f));
+  } finally {
+    await a.browser.close();
+    await b.browser.close();
+  }
+});
+
+/** Text of the shared pad as the editor shows it. */
+async function padText(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const content = document.querySelector('[data-testid="pad-editor"]')?.shadowRoot?.querySelector('.cm-content');
+    if (!content) return '';
+    return [...content.querySelectorAll('.cm-line')]
+      .map((line) => {
+        // Leave out the friend's cursor label, which is drawn inside the line.
+        const copy = line.cloneNode(true) as HTMLElement;
+        copy.querySelectorAll('.cm-friend-caret, .cm-placeholder').forEach((el) => el.remove());
+        return copy.textContent.replace(/\u200b/g, '');
+      })
+      .join('\n');
+  });
+}
+
+async function openPad(page: Page) {
+  await page.getByTestId('tab-pad').click();
+  await expect(page.getByTestId('pad-status')).toContainText('Live');
+}
+
+async function typeInPad(page: Page, text: string, at: 'end' | 'start' = 'end') {
+  await page.locator('[data-testid="pad-editor"] .cm-content').click();
+  await page.keyboard.press(at === 'end' ? 'Control+End' : 'Control+Home');
+  await page.keyboard.type(text, { delay: 5 });
+}
+
+test('shared pad: live typing both ways, merging, language, friend cursor, clear and nothing saved', async () => {
+  const a = await openPeer(chromium);
+  const b = await openPeer(firefox);
+  try {
+    await connectShort(a.page, b.page);
+    await confirmBoth(a.page, b.page);
+    await openPad(a.page);
+
+    // The editor's own styles work under the strict Content Security Policy.
+    const scrollerDisplay = await a.page.evaluate(() => getComputedStyle(document.querySelector('[data-testid="pad-editor"]')!.shadowRoot!.querySelector('.cm-scroller')!).display);
+    expect(scrollerDisplay).toBe('flex');
+    // Spellcheck, autocorrect, Grammarly and translation can't read the text.
+    const attrs = await a.page.evaluate(() => {
+      const c = document.querySelector('[data-testid="pad-editor"]')!.shadowRoot!.querySelector('.cm-content')!;
+      return [c.getAttribute('spellcheck'), c.getAttribute('data-gramm'), c.getAttribute('translate'), c.getAttribute('autocorrect')];
+    });
+    expect(attrs).toEqual(['false', 'false', 'no', 'off']);
+
+    // A types while B is on the Files tab: B gets a "new changes" dot.
+    await typeInPad(a.page, 'hello from A');
+    await expect(b.page.getByTestId('tab-pad').getByLabel('new changes')).toBeVisible();
+    await openPad(b.page);
+    await expect.poll(() => padText(b.page)).toBe('hello from A');
+    await expect(b.page.getByTestId('pad-friend')).toBeVisible();
+    await expect(b.page.locator('.cm-friend-caret')).toHaveCount(1);
+    await expect(b.page.locator('.cm-friend-label')).toHaveText('Friend');
+
+    // B answers on a new line.
+    await typeInPad(b.page, '\nreply from B');
+    await expect.poll(() => padText(a.page)).toBe('hello from A\nreply from B');
+
+    // Both type at the same moment: both screens end with the same text, nothing lost.
+    await Promise.all([typeInPad(a.page, 'AAAA', 'start'), typeInPad(b.page, 'BBBB')]);
+    await expect.poll(async () => (await padText(a.page)) === (await padText(b.page)) && (await padText(a.page)).length).toBe(33);
+    const merged = await padText(a.page);
+    expect(merged.startsWith('AAAA')).toBe(true);
+    expect(merged.endsWith('BBBB')).toBe(true);
+
+    // The language is shared and colours code.
+    await a.page.getByTestId('pad-language').selectOption('python');
+    await expect(b.page.getByTestId('pad-language')).toHaveValue('python');
+    await typeInPad(a.page, '\ndef f(x):\n    return x');
+    await expect(b.page.locator('.tok-keyword').first()).toBeVisible();
+
+    // Clear for both (two clicks), then Ctrl+Z on the same side brings the text back.
+    await a.page.getByTestId('pad-clear').click();
+    await a.page.getByTestId('pad-clear').click();
+    await expect.poll(() => padText(b.page)).toBe('');
+    await a.page.locator('[data-testid="pad-editor"] .cm-content').click();
+    await a.page.keyboard.press('Control+z');
+    await expect.poll(() => padText(b.page)).toContain('hello from A');
+
+    // Save gives a file with exactly the text.
+    const [download] = await Promise.all([a.page.waitForEvent('download'), a.page.getByTestId('pad-save').click()]);
+    expect(download.suggestedFilename()).toBe('shared-pad.py');
+    const saved = path.join(TMP, `pad-${Date.now()}.py`);
+    await download.saveAs(saved);
+    expect(readFileSync(saved, 'utf8')).toBe(await padText(a.page));
+
+    // Nothing of the pad is kept in browser storage.
+    for (const p of [a.page, b.page]) {
+      const stored = await p.evaluate(() =>
+        [localStorage, sessionStorage].flatMap((store) => Object.keys(store).map((key) => `${key}=${store.getItem(key) ?? ''}`)).join('\n'),
+      );
+      expect(stored).not.toContain('hello from A');
+      expect(await privateStorageContents(p)).toEqual([]);
+    }
+
+    // After the connection ends the text stays visible but read-only.
+    await a.page.getByTestId('disconnect').click();
+    await expect(b.page.getByTestId('pad-status')).toContainText('Ended', { timeout: 30_000 });
+    await expect(b.page.locator('.cm-content')).toHaveAttribute('contenteditable', 'false');
+    expect(await padText(b.page)).toContain('hello from A');
+
+    for (const p of [a, b]) expect(p.errors.filter((e) => /Content Security Policy|Refused to /.test(e))).toEqual([]);
   } finally {
     await a.browser.close();
     await b.browser.close();

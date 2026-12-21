@@ -60,6 +60,16 @@ safety code = first 48 bits of SHA-256(label ‖ transcript)  mod 10^8   → "12
 - **Forward secrecy:** the ECDH private keys and nonces are dropped as soon as the keys are derived, and the session keys are destroyed on disconnect. A later compromise of either device does not reveal past transfers.
 - **Cost:** about 0.4% extra bytes on 64 KiB chunks. Speed is limited by the network, not by AES-GCM, which browsers run in hardware.
 
+## Shared pad
+
+`src/pad/padSession.ts`. Both sides hold a [Yjs](https://yjs.dev) document (a CRDT), so edits made at the same moment merge the same way on both screens without a server. Pad messages are a fourth sealed message kind (`pad`), so they get the same AES-256-GCM layer, counters and padding as everything else, and are accepted only after both people confirmed the safety number.
+
+- **Messages:** a state vector at the start (answered with what the other side is missing), Yjs updates split into pieces of at most 16 KiB, and the cursor as two Yjs relative positions. Nothing else, and no names or colours.
+- **Limits on the other side's data:** 200 pad messages per second, 8 MiB per update, 256 MiB per connection, and the text may not grow past 2,000,000 characters. A state vector may come only once. Malformed updates, state vectors or cursors, unknown message types and anything over a limit close the connection.
+- **What the other side controls:** only the shared text and the language setting, which is checked against a fixed list. Their cursor is drawn by our own code with a fixed "Friend" label; nothing they send is ever turned into HTML.
+- **Undo** only undoes this side's own edits.
+- **Content Security Policy:** the editor (CodeMirror) normally adds its styles with `<style>` tags, which the policy blocks. It runs inside a shadow root instead, where its styles (and ours) are added as stylesheets built in code, which the policy allows. The policy itself was not loosened. The website loads the editor only when the pad is first opened; the offline version contains it.
+
 ## File integrity
 
 `src/transfer/hashList.ts`. Web Crypto cannot hash a stream incrementally, and multi-gigabyte files must not be loaded into memory. Each chunk is therefore hashed with SHA-256 as it is read (sender) and as it is stored (receiver). The file's root is SHA-256(label ‖ file size ‖ all chunk hashes in order), the same piece-hash approach BitTorrent uses. The sender sends its root after the last chunk. The receiver compares it with its own root in constant time. Only a match produces a downloadable file; a mismatch deletes the data and both sides show **Failed**.

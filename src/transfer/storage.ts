@@ -129,7 +129,7 @@ export async function openIncomingStorage(): Promise<IncomingStorage> {
     try {
       return await OpfsStorage.open();
     } catch (error) {
-      console.warn('Private disk storage unavailable, using memory instead.', error);
+      if (import.meta.env.DEV) console.warn('Private disk storage unavailable, using memory instead.', error);
     }
   }
   return new MemoryStorage();
@@ -253,7 +253,7 @@ async function sweepAbandonedFolders(root: FileSystemDirectoryHandle): Promise<v
       }
     }
   } catch (error) {
-    console.warn('Could not clean up old incoming files.', error);
+    if (import.meta.env.DEV) console.warn('Could not clean up old incoming files.', error);
   }
 }
 

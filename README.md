@@ -1,6 +1,6 @@
 # Git IO
 
-Send files straight from one browser to another. No accounts, no uploads, no cloud storage.
+Send files and write together, straight from one browser to another. No accounts, no uploads, no cloud storage.
 
 **Live app:** https://git-io403.github.io/
 
@@ -13,6 +13,7 @@ Files travel over an encrypted WebRTC DataChannel between the two browsers. The 
 3. **Person B** presses **Enter code**, types it, and presses **Connect**.
 4. Both screens show an **8-digit safety number**. Read it to each other on the call. If it matches, both press **Codes match**.
 5. Drop files and press **Send**. Either person can send. Every file is checked with SHA-256 before it can be saved.
+6. Or open **Shared pad** and type together, live. Both people see each other's text and cursor as they type.
 
 The two devices find each other through public meeting points (Nostr relays). They only ever see encrypted messages, never files. Files go directly between the devices. **Use long codes instead** skips the meeting points entirely: the two people copy two long codes between them.
 
@@ -20,6 +21,7 @@ STUN is on by default, so devices on different networks and in different countri
 
 ## Features
 
+- **Shared pad**: a live code editor for the two of you (line numbers, colours for 15 languages, search, undo, the friend's cursor). The text goes only between your two devices, inside both encryption layers, and is never saved anywhere. Spellcheck, autocorrect, translation and Grammarly are switched off in it, so the browser can't send your text anywhere
 - **Private route**: everything through a relay, like a VPN for this app; your IP address stays hidden from the other person
 - **8-character codes** you can say on a phone call; meeting messages encrypted with a key made from the code
 - Peer authentication with a commit-then-reveal safety number bound to the DTLS fingerprints and an ECDH key exchange
@@ -65,7 +67,8 @@ src/
   signaling/         invite/response code format and validation, SDP checks
   rendezvous/        short codes, meeting-message encryption, Nostr relay client
   webrtc/            RTCPeerConnection + DataChannel, ICE settings, route/DTLS stats
-  auth/              safety-code peer authentication
+  auth/              safety-code peer authentication, second encryption layer
+  pad/               shared pad: Yjs document sync over the encrypted channel, languages
   protocol/          control-message schema, binary chunk frames
   transfer/          chunked send/receive engine, hash list, storage, file-name sanitising
   session/           controller that ties it together and feeds React

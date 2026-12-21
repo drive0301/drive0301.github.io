@@ -113,6 +113,27 @@ export const PRIVACY = {
   relayBytesPerSecond: 1000 * KiB,
 } as const;
 
+/**
+ * Shared pad: a live text editor for the two connected people. The text goes
+ * only through the encrypted connection and is never saved anywhere.
+ */
+export const PAD = {
+  /** Most characters the pad holds (Rustpad allows 256 KiB). */
+  maxChars: 1_000_000,
+  /** The other side may go past maxChars by this much (two people typing at once). */
+  remoteSlackChars: 1_000_000,
+  /** Local typing is collected and sent at most this often, which also blurs keystroke timing. */
+  flushMs: 150,
+  /** Largest piece of one pad message; bigger updates are split. */
+  fragmentBytes: 16 * KiB,
+  /** Largest update accepted from the other side once reassembled. */
+  maxUpdateBytes: 8 * 1024 * KiB,
+  /** Most pad data accepted from the other side in one connection. */
+  maxSessionBytes: 256 * 1024 * KiB,
+  /** Most pad messages per second accepted from the other side. */
+  maxMessagesPerSecond: 200,
+} as const;
+
 /** A copied code is wiped from the clipboard after this long (best effort). */
 export const CLIPBOARD_FORGET_MS = 60_000;
 

@@ -24,10 +24,12 @@ import { AppError } from '../lib/errors';
  * control: a JSON control message. frame: a file chunk frame.
  * cover: filler with no meaning, used to hide file sizes and transfer timing;
  * once encrypted and padded it cannot be told apart from a real chunk.
+ * pad: a shared-pad message (see src/pad/).
  */
-export const MESSAGE_KIND = { control: 0, frame: 1, cover: 2 } as const;
+export const MESSAGE_KIND = { control: 0, frame: 1, cover: 2, pad: 3 } as const;
 export type MessageKind = (typeof MESSAGE_KIND)[keyof typeof MESSAGE_KIND];
 
+const KNOWN_KINDS: ReadonlySet<number> = new Set(Object.values(MESSAGE_KIND));
 const HEADER_BYTES = 5;
 const TAG_BYTES = 16;
 const PAD_TO = 256;
@@ -83,10 +85,10 @@ export class SecureChannel {
     }
     const kind = plaintext[0];
     const length = new DataView(plaintext.buffer).getUint32(1);
-    if ((kind !== MESSAGE_KIND.control && kind !== MESSAGE_KIND.frame && kind !== MESSAGE_KIND.cover) || HEADER_BYTES + length > plaintext.length) {
+    if (kind === undefined || !KNOWN_KINDS.has(kind) || HEADER_BYTES + length > plaintext.length) {
       throw tampered(new Error('Bad sealed header'));
     }
-    return { kind, data: plaintext.subarray(HEADER_BYTES, HEADER_BYTES + length) };
+    return { kind: kind as MessageKind, data: plaintext.subarray(HEADER_BYTES, HEADER_BYTES + length) };
   }
 
   /** Forget the keys. Further seal/open calls fail. */

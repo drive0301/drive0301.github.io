@@ -1,5 +1,6 @@
 import { AUTH, PRIVACY, RENDEZVOUS, SIGNALING, TRANSFER } from '../config';
 import { Authenticator, type AuthState } from '../auth/authenticator';
+import { PadSession } from '../pad/padSession';
 import { MESSAGE_KIND, SEAL_OVERHEAD_BYTES, SecureChannel, sealTargetFor, sealedWireLength, type MessageKind } from '../auth/secureChannel';
 import { utf8 } from '../lib/bytes';
 import { AppError, userMessage } from '../lib/errors';
@@ -73,6 +74,8 @@ export interface Snapshot {
   readonly stripPhotoInfo: boolean;
   /** True while files are being prepared (cleaned) before they are sent. */
   readonly preparing: boolean;
+  /** Shared pad of the current (or last) connection. Text lives in memory only. */
+  readonly pad: PadSession | null;
 }
 
 export class SessionController {
@@ -129,6 +132,7 @@ export class SessionController {
       cover: { local: false, remote: false, active: false },
       stripPhotoInfo: true,
       preparing: false,
+      pad: null,
     };
   }
 
@@ -540,7 +544,11 @@ export class SessionController {
           onFatal: (error) => this.protocolFailure(error),
         },
       );
-      this.set({ phase: 'connected', auth: state });
+      // A fresh, empty shared pad for every connection; the last one's text is forgotten.
+      this.snapshot.pad?.destroy();
+      const pad = new PadSession((data) => this.sendSealed(MESSAGE_KIND.pad, data));
+      this.set({ phase: 'connected', auth: state, pad });
+      pad.start();
       // Keys exist now: start steady pacing at once if the route goes through the relay.
       this.updateShaping();
       // Tell the other side whether this side wants the constant stream.
@@ -591,6 +599,14 @@ export class SessionController {
     }
     const { kind, data } = await channel.open(buffer);
     if (kind === MESSAGE_KIND.cover) return; // filler: hides sizes and timing, carries nothing
+    if (kind === MESSAGE_KIND.pad) {
+      const pad = this.snapshot.pad;
+      if (!pad?.getView().live) {
+        throw new AppError('protocol-violation', 'The other device sent unexpected data. The connection was closed.');
+      }
+      pad.handle(data);
+      return;
+    }
     if (kind === MESSAGE_KIND.frame) {
       manager.handleBinary(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
       return;
@@ -662,7 +678,7 @@ export class SessionController {
       this.shaped = [];
       for (const item of waiting) {
         this.pendingOutBytes -= item.data.byteLength;
-        this.dispatchSealed(item.kind, item.data, item.kind === MESSAGE_KIND.control ? PRIVACY.controlPadBytes : this.frameTarget);
+        this.dispatchSealed(item.kind, item.data, this.padTargetFor(item.kind));
       }
     }
     const active = this.shaperTimer !== null && cover;
@@ -712,7 +728,12 @@ export class SessionController {
       return;
     }
     // Every frame (real or filler) is sealed at the same size; control messages are padded too.
-    this.dispatchSealed(kind, data, kind === MESSAGE_KIND.control ? PRIVACY.controlPadBytes : this.frameTarget);
+    this.dispatchSealed(kind, data, this.padTargetFor(kind));
+  }
+
+  /** File frames and filler all share one size; control and pad messages are padded to 1 KiB steps. */
+  private padTargetFor(kind: MessageKind): number {
+    return kind === MESSAGE_KIND.frame || kind === MESSAGE_KIND.cover ? this.frameTarget : PRIVACY.controlPadBytes;
   }
 
   private dispatchSealed(kind: MessageKind, data: Uint8Array, padTo: number): void {
@@ -737,7 +758,7 @@ export class SessionController {
   }
 
   private protocolFailure(error: unknown): void {
-    if (error instanceof AppError && error.cause) console.warn('Connection closed:', error.cause);
+    if (import.meta.env.DEV && error instanceof AppError && error.cause) console.warn('Connection closed:', error.cause);
     this.disconnect({ kind: 'error', text: userMessage(error) }, true);
   }
 
@@ -774,6 +795,8 @@ export class SessionController {
     }
     this.authenticator?.destroy();
     this.authenticator = null;
+    // The pad's text stays on screen (read-only) until the next connection or Wipe all.
+    this.snapshot.pad?.detach();
     // Forget the session keys. Anything still queued is dropped by the generation check.
     this.channel?.destroy();
     this.channel = null;
@@ -938,7 +961,8 @@ export class SessionController {
     for (const release of [...this.openedCopies]) release();
     this.pastTransfers = [];
     this.hiddenTransfers.clear();
-    this.set({ received: [], queue: [], transfers: [], connectionMessage: null });
+    this.snapshot.pad?.destroy();
+    this.set({ received: [], queue: [], transfers: [], connectionMessage: null, pad: null });
     clearSavedSettings();
     await Promise.allSettled([this.storage?.dispose() ?? Promise.resolve(), forgetCopiedCode()]);
     this.storage = null;

@@ -44,6 +44,17 @@ Everything you send is inside two layers of encryption (DTLS, and AES-256-GCM wi
 
 The network can still see the **website names** you load (this site, the meeting points) and **that** your device is connected to another address. No code inside a web page can hide those. A VPN can.
 
+## Shared pad
+
+The shared pad is a live text editor for the two connected people. Compared with a server-based pad such as Rustpad (checked 2026-12-22 from its source code: every keystroke goes to its server as plain text, documents are saved to a database with no delete, anyone with the link can read and edit):
+
+- **No server sees the text.** It travels only between your two devices, inside both encryption layers, after the safety-number check.
+- **Never saved.** The text lives only in the tab's memory. It is not written to disk, browser storage or any server. When the connection ends, it stays on screen (read-only) until you connect again, press **Wipe all**, or close the tab. **Save** writes a file only when you press it.
+- **No names.** Nothing about you is sent: no name, colour or account. The other person is simply "Friend" on your screen, and you are "Friend" on theirs.
+- **Your browser can't read it either.** Spellcheck, autocorrect, Chrome's writing suggestions and page translation are switched off in the pad (some of these send text to Google or Microsoft), and so are Grammarly and LanguageTool.
+- **Typing rhythm.** Typing is sent in batches at most every 150 ms, padded like other messages, so single keystrokes aren't sent one by one. Someone watching the network can still see roughly *when* someone is typing, unless **Hide when files are sent** is on.
+- **Copy** clears the clipboard again after one minute.
+
 ## Hidden information in photos
 
 Phone photos usually contain hidden data: **GPS location**, phone model, date and time, sometimes your name. With **Remove hidden photo info** (on by default) the app removes this from JPEG, PNG and WebP pictures **before** they are sent. The picture itself is not changed, and its rotation is kept. Other file types are sent exactly as they are. If a picture can't be read safely, it is sent unchanged and the app says so.
@@ -52,7 +63,8 @@ Phone photos usually contain hidden data: **GPS location**, phone model, date an
 
 - **Received files** stay inside the app. They are **encrypted** (AES-256-GCM, a new key for every file, kept only in the tab's memory) in the browser's private site storage, or in memory. If the browser crashes, what is left on disk can't be read, and it is deleted on the next visit. A file is decrypted only when you press **Download**: files up to 64 MB in memory only; bigger files into a temporary copy in the browser's storage that is deleted again after a minute. The downloaded file in your Downloads folder is yours to delete.
 - **Network settings**, only if you changed them: whether STUN is on, and a custom server URL. TURN usernames and passwords are never stored.
-- Nothing else. No cookies, no history, no codes, no keys.
+- Nothing else. No cookies, no history, no codes, no keys, no shared-pad text.
+- The app writes nothing to the browser's developer console on the live site.
 
 **Wipe all** (top right) does everything at once: it ends the connection, destroys all keys, deletes all received and queued files, clears a copied code from the clipboard, removes saved settings and reloads a blank page.
 

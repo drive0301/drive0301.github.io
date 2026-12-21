@@ -1,0 +1,192 @@
+/*
+ * Styles of the shared-pad editor. The editor lives in a shadow root and these
+ * rules are given to it as a stylesheet built in code (see SharedPad.tsx),
+ * which the strict Content Security Policy allows; <style> tags stay blocked.
+ * The app's colour variables (--accent, ...) inherit into the shadow root.
+ */
+:host {
+  display: block;
+}
+.pad-root {
+  height: 100%;
+}
+.cm-editor {
+  height: 100%;
+  background: transparent;
+  color: var(--text);
+  font-size: 14px;
+}
+.cm-editor.cm-focused {
+  outline: none;
+}
+.cm-editor .cm-scroller {
+  font-family: var(--mono);
+  line-height: 1.6;
+}
+.cm-editor .cm-content {
+  padding: 12px 0;
+  caret-color: var(--accent-strong);
+}
+.cm-editor .cm-line {
+  padding: 0 16px 0 6px;
+}
+.cm-editor .cm-gutters {
+  background: #11151b;
+  border-right: 1px solid var(--border);
+  color: #586274;
+}
+.cm-editor .cm-lineNumbers .cm-gutterElement {
+  padding: 0 10px 0 14px;
+  min-width: 44px;
+}
+.cm-editor .cm-activeLineGutter {
+  background: rgb(255 255 255 / 0.035);
+  color: var(--text-2);
+}
+.cm-editor .cm-activeLine {
+  background: rgb(255 255 255 / 0.035);
+}
+.cm-editor .cm-cursor,
+.cm-editor .cm-dropCursor {
+  border-left: 2px solid var(--accent-strong);
+}
+.cm-editor .cm-selectionBackground,
+.cm-editor.cm-focused .cm-selectionBackground,
+.cm-editor .cm-content ::selection {
+  background: rgb(45 212 191 / 0.22);
+}
+.cm-editor .cm-selectionMatch {
+  background: rgb(250 204 21 / 0.14);
+}
+.cm-editor .cm-matchingBracket {
+  background: rgb(45 212 191 / 0.18);
+  outline: 1px solid rgb(45 212 191 / 0.5);
+}
+.cm-editor .cm-placeholder {
+  color: #5d6778;
+  font-style: italic;
+}
+.cm-editor .cm-foldGutter .cm-gutterElement {
+  color: #4f586a;
+  padding: 0 4px;
+}
+.cm-editor .cm-foldPlaceholder {
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  color: var(--text-2);
+}
+.cm-editor .cm-panels {
+  background: var(--surface);
+  color: var(--text);
+}
+.cm-editor .cm-panels.cm-panels-top {
+  border-bottom: 1px solid var(--border);
+}
+.cm-editor .cm-panels.cm-panels-bottom {
+  border-top: 1px solid var(--border);
+}
+.cm-editor .cm-panel.cm-search input,
+.cm-editor .cm-panel.cm-search button {
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text);
+  background-image: none;
+}
+.cm-editor .cm-searchMatch {
+  background: rgb(250 204 21 / 0.22);
+  outline: 1px solid rgb(250 204 21 / 0.45);
+}
+.cm-editor .cm-searchMatch-selected {
+  background: rgb(250 204 21 / 0.45);
+}
+
+/* The friend's cursor and selection (amber, so it never looks like yours). */
+.cm-friend-selection {
+  background: rgb(251 191 36 / 0.2);
+}
+.cm-friend-caret {
+  position: relative;
+  margin: 0 -1px;
+  border-left: 2px solid var(--warn);
+  pointer-events: none;
+}
+.cm-friend-label {
+  position: absolute;
+  left: -2px;
+  bottom: 100%;
+  padding: 0 5px;
+  border-radius: 4px 4px 4px 0;
+  background: var(--warn);
+  color: #1f1600;
+  font: 600 10px/1.5 var(--font);
+  white-space: nowrap;
+  user-select: none;
+}
+
+/* Code colours (lezer classHighlighter classes). */
+.tok-keyword,
+.tok-operatorKeyword,
+.tok-modifier {
+  color: #c792ea;
+}
+.tok-string,
+.tok-string2,
+.tok-inserted {
+  color: #a5d6a7;
+}
+.tok-number,
+.tok-bool,
+.tok-atom,
+.tok-literal {
+  color: #f9a66c;
+}
+.tok-comment,
+.tok-meta {
+  color: #6b7689;
+  font-style: italic;
+}
+.tok-variableName.tok-definition,
+.tok-propertyName.tok-definition {
+  color: #82aaff;
+}
+.tok-function,
+.tok-variableName2 {
+  color: #82aaff;
+}
+.tok-typeName,
+.tok-className,
+.tok-namespace {
+  color: #ffcb6b;
+}
+.tok-propertyName,
+.tok-attributeName {
+  color: #89ddff;
+}
+.tok-tagName {
+  color: #f07178;
+}
+.tok-heading {
+  color: var(--accent-strong);
+  font-weight: 700;
+}
+.tok-emphasis {
+  font-style: italic;
+}
+.tok-strong {
+  font-weight: 700;
+}
+.tok-link,
+.tok-url {
+  color: #89ddff;
+  text-decoration: underline;
+}
+.tok-deleted,
+.tok-invalid {
+  color: var(--danger);
+}
+.tok-punctuation,
+.tok-operator {
+  color: #9aa5b5;
+}
+

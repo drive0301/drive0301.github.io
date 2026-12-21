@@ -517,7 +517,7 @@ export class TransferManager {
       try {
         inc.sink = await this.storage.createSink(inc.view.id);
       } catch (error) {
-        console.warn('Could not create storage for an incoming file.', error);
+        if (import.meta.env.DEV) console.warn('Could not create storage for an incoming file.', error);
         reason = 'no-space';
       }
     }

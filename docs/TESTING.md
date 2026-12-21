@@ -8,7 +8,7 @@ Only tests that were actually run are reported as passing.
 |---|---|---|
 | TypeScript strict type check | `npm run typecheck` | passing |
 | ESLint (typescript-eslint strict, type-aware) | `npm run lint` | passing |
-| Unit tests: 115 tests | `npm test` | passing |
+| Unit tests: 131 tests | `npm test` | passing |
 | Production build + CSP present, offline single-file version built with hash-based CSP | `npm run build` | passing |
 
 The unit tests cover:
@@ -25,6 +25,7 @@ The unit tests cover:
 - **Encrypted storage of received files**: no plain data reaches storage; each chunk carries a GCM tag; a changed byte or swapped chunks make opening fail; each file gets its own key; empty files work.
 - **Photo info removal**: JPEG EXIF/XMP/comments, PNG text and time chunks, WebP EXIF/XMP removed with orientation kept; damaged files left unchanged.
 - **Size padding**: Padmé rounding values and ≤ 12% overhead; file offers with the wrong padding count refused.
+- **Shared pad** (two pads over an in-memory link): typing syncs both ways and simultaneous edits end the same on both sides; typing leaves in batches, not per keystroke; a 200,000-character paste is split into ≤ 16 KiB pieces and put back together; a late joiner catches up through the state exchange; the language is shared and an unknown language is ignored; the friend's cursor stays on the right text when text is added before it; clear works for both and undo brings it back; undo never undoes the friend's typing; nothing is sent or accepted after the connection ends; empty, unknown, broken, repeated, oversized and flooding pad messages and malformed cursors are refused.
 - **Malicious sender**: unannounced data; out-of-order chunks; wrong chunk length; end marker before all chunks; ignoring flow control; a second concurrent file; replies for unknown transfers.
 
 ## Two-browser end-to-end tests
@@ -32,6 +33,14 @@ The unit tests cover:
 `npm run test:e2e` builds the app, serves the production build, and drives **two separate browser processes** (Chromium ⇄ Chromium and Chromium ⇄ Firefox) through the real UI. Each peer is its own browser process with its own profile. Files are created on disk, sent through the UI, downloaded on the other side, and their SHA-256 compared with the original.
 
 STUN is switched off in the tests, so the browsers connect over this machine only. Short codes use a **local test relay** (`e2e/test-relay.mjs`), which checks every event's id and signature and records what it saw. A second, unreachable relay address checks that one dead meeting point doesn't break anything. Set `E2E_BASE_URL` to run the tests against another copy instead, for example one that uses the real public relays.
+
+### Results: 2026-12-22, shared pad (Windows 11, Playwright 1.66, same machine, STUN off)
+
+- Full suite: **21 passed, 1 skipped** (Private route needs the real relay; it runs against the live site). Speeds unchanged: 300 MiB in 38.6 s Chromium ⇄ Chromium (7.8 MiB/s), 74.2 s Chromium ⇄ Firefox (4.0 MiB/s).
+- New test **shared pad** (Chromium ⇄ Firefox, production build with the strict Content Security Policy): the editor's styles apply (inside its shadow root); spellcheck, Grammarly, translation and autocorrect are off; a "new changes" dot on the other side; text both ways; both typing at the same moment end with the same 33 characters on both screens; shared language and code colours; the "Friend" cursor; clear for both and undo; **Save** gives exactly the text; no pad text in localStorage, sessionStorage or private storage; read-only after disconnect; no Content Security Policy errors.
+- The **offline version** test now also types in the shared pad (its policy allows only the inlined code by hash).
+- Pad and offline tests repeated twice more: 4 of 4 passed.
+- Found and fixed while testing: CodeMirror's `<style>` tags were blocked by the policy (moved into a shadow root); the editor's HTML/Markdown support contains `<!--`, which the offline builder now escapes as `\x3C` and checks with `node --check`.
 
 ### Results: 2026-12-20 (night), built-in relay and Private route
 

@@ -909,3 +909,193 @@ code {
   background: #4a2128;
   color: #fecaca;
 }
+
+/* ───────── Files / Shared pad tabs ───────── */
+.main-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  justify-self: start;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+.main-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 16px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--text-2);
+  font-weight: 550;
+  cursor: pointer;
+  transition:
+    background 0.15s,
+    color 0.15s;
+}
+.main-tab:hover {
+  color: var(--text);
+}
+.main-tab[aria-selected='true'] {
+  background: var(--surface-2);
+  color: var(--text);
+  box-shadow: 0 0 0 1px var(--border-strong) inset;
+}
+.main-tab[aria-selected='true'] svg {
+  color: var(--accent-strong);
+}
+.main-tab-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent-strong);
+  box-shadow: 0 0 0 3px rgb(45 212 191 / 0.25);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ───────── Shared pad ───────── */
+.pad-card {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 0;
+  overflow: hidden;
+}
+.pad-head {
+  flex-wrap: wrap;
+}
+.pad-status {
+  margin-left: auto;
+  font-size: 0.8rem;
+  padding: 2px 10px;
+}
+.pad-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.pad-toolbar-gap {
+  flex: 1;
+}
+.pad-select select {
+  min-height: 32px;
+  padding: 4px 30px 4px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23aab3c0' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")
+    no-repeat right 10px center;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.88rem;
+  appearance: none;
+  cursor: pointer;
+}
+.pad-select select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.pad-select select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.btn-on {
+  color: var(--accent-strong);
+  border-color: rgb(45 212 191 / 0.45);
+  background: rgb(20 184 166 / 0.1);
+}
+.pad-empty {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 48px 24px 56px;
+  text-align: center;
+  color: var(--text-3);
+}
+.pad-empty p {
+  max-width: 420px;
+}
+.pad-empty-title {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* The editor frame: edge to edge inside the card. */
+.pad-editor {
+  margin: 0 -20px;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  background: #11151b;
+  height: min(64vh, 640px);
+  min-height: 320px;
+}
+/* Status bar under the editor. */
+.pad-statusbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 18px;
+  margin: 0 -20px;
+  padding: 8px 20px 10px;
+  background: var(--bg-elev);
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.pad-statusbar-end {
+  margin-left: auto;
+}
+.pad-friend {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--warn);
+}
+.pad-friend-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+.pad-friend-typing .pad-friend-dot {
+  animation: pad-pulse 1s ease-in-out infinite;
+}
+@keyframes pad-pulse {
+  50% {
+    opacity: 0.25;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pad-friend-typing .pad-friend-dot {
+    animation: none;
+  }
+}
+@media (max-width: 520px) {
+  .pad-editor {
+    margin: 0 -20px;
+    height: 58vh;
+  }
+  .pad-statusbar-end {
+    margin-left: 0;
+  }
+}
+.pad-loading {
+  min-height: 200px;
+  display: grid;
+  place-items: center;
+  padding-bottom: 20px;
+}

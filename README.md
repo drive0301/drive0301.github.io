@@ -2,7 +2,7 @@
 
 Send files straight from one browser to another. No accounts, no uploads, no cloud storage.
 
-**Live app:** https://drive0301.github.io/
+**Live app:** https://git-io403.github.io/
 
 Files travel over an encrypted WebRTC DataChannel between the two browsers. The website is static (GitHub Pages) and never sees your files.
 

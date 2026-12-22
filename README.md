@@ -70,7 +70,7 @@ src/
   signaling/         invite/response code format and validation, SDP checks
   rendezvous/        short codes, meeting-message encryption, Nostr relay client
   webrtc/            RTCPeerConnection + DataChannel, ICE settings, route/DTLS stats
-  auth/              safety-code peer authentication, second encryption layer
+  auth/              safety-code peer authentication, hybrid P-256 + ML-KEM-768 keys, second encryption layer
   pad/               shared pad: Yjs document sync over the encrypted channel, languages
   protocol/          control-message schema, binary chunk frames
   transfer/          chunked send/receive engine, hash list, storage, file-name sanitising

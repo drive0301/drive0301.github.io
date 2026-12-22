@@ -126,7 +126,7 @@ If someone secretly sits between you, the two screens show **different** digits.
 Each connection makes fresh keys and throws them away at the end. Even if a device is stolen later, old transfers can't be decrypted.
 
 **6. Nothing is kept.**
-No accounts, no logs, no analytics, no cookies for tracking. Received files are encrypted while they wait, and unreadable once you leave. The live website prints nothing to the browser console.
+No accounts, no logs, no analytics, no cookies for tracking. Received files are encrypted while they wait, and unreadable once you leave. The app writes nothing to the browser's developer console.
 
 **7. Every message is checked.**
 Anything changed, repeated, reordered or out of place closes the connection at once.

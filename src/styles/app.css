@@ -899,18 +899,6 @@ code {
   }
 }
 
-.prose {
-  display: grid;
-  gap: 8px;
-}
-.prose h3 {
-  font-size: 0.95rem;
-  margin-top: 8px;
-}
-.prose p {
-  color: var(--text-2);
-  font-size: 0.9rem;
-}
 
 .row-note {
   display: block;
@@ -1094,21 +1082,6 @@ code {
   color: var(--accent-strong);
   border-color: rgb(45 212 191 / 0.45);
   background: rgb(20 184 166 / 0.1);
-}
-.pad-empty {
-  display: grid;
-  justify-items: center;
-  gap: 8px;
-  padding: 48px 24px 56px;
-  text-align: center;
-  color: var(--text-3);
-}
-.pad-empty p {
-  max-width: 420px;
-}
-.pad-empty-title {
-  color: var(--text);
-  font-weight: 600;
 }
 
 /* The pad fills the screen height on computers; the editor takes all space left in the card. */

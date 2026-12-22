@@ -94,7 +94,7 @@ All limits are in [`src/config.ts`](../src/config.ts).
 - TURN usernames and passwords are never saved. Only "use public STUN" and a custom server URL are stored, in `localStorage`, and only when they differ from the defaults.
 - A copied code is cleared from the clipboard after 60 seconds and when the connection opens (best effort: browsers allow clipboard writes only while the page has focus).
 - **Wipe all** ends the connection with `bye`, destroys the keys, deletes every received, queued and decrypted file, removes this tab's OPFS folder and the saved settings, clears a copied code and reloads a blank page.
-- Error messages shown to users never contain SDP, codes, nonces or stack traces. Technical causes go to the developer console only as `cause` objects.
+- Error messages shown to users never contain SDP, codes, nonces or stack traces. Technical causes are kept as `cause` objects and printed to the developer console only in development builds; the live site prints nothing.
 - On disconnect: `bye` is sent, the session keys are destroyed, the DataChannel and `RTCPeerConnection` are closed, and active transfers are failed and their partial files deleted.
 - Each tab keeps its OPFS folder under a Web Lock. Closing the tab deletes the folder; if the tab crashed, the next visit deletes folders whose lock is no longer held. Download blob URLs are revoked after 60 seconds.
 - The repository and the GitHub Actions workflow contain no secrets.

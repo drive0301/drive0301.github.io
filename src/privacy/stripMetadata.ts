@@ -22,7 +22,7 @@ export interface StripResult {
 }
 
 /** Photos larger than this are sent unchanged (they would be parsed in memory). */
-export const MAX_STRIP_BYTES = 128 * 1024 * 1024;
+const MAX_STRIP_BYTES = 128 * 1024 * 1024;
 
 export async function stripMetadata(file: File): Promise<StripResult> {
   const unchanged = (kind: StripResult['kind']): StripResult => ({ file, cleaned: false, kind });
@@ -76,7 +76,7 @@ function u32le(b: Uint8Array, at: number): number {
 // ───────────────────────────── JPEG ─────────────────────────────
 
 /** Returns the cleaned file as parts, or null if there was nothing to remove. */
-export function stripJpeg(b: Uint8Array<ArrayBuffer>): BlobPart[] | null {
+function stripJpeg(b: Uint8Array<ArrayBuffer>): BlobPart[] | null {
   const kept: Uint8Array<ArrayBuffer>[] = [b.subarray(0, 2)]; // SOI
   let orientation: number | null = null;
   let removed = false;
@@ -187,7 +187,7 @@ function minimalExif(orientation: number): Uint8Array<ArrayBuffer> {
 /** Text, EXIF and timestamp chunks can carry location, names, software and dates. */
 const PNG_DROP = new Set(['tEXt', 'zTXt', 'iTXt', 'eXIf', 'tIME']);
 
-export function stripPng(b: Uint8Array<ArrayBuffer>): BlobPart[] | null {
+function stripPng(b: Uint8Array<ArrayBuffer>): BlobPart[] | null {
   const kept: Uint8Array<ArrayBuffer>[] = [b.subarray(0, 8)];
   let removed = false;
   let pos = 8;
@@ -207,7 +207,7 @@ export function stripPng(b: Uint8Array<ArrayBuffer>): BlobPart[] | null {
 
 // ───────────────────────────── WebP ─────────────────────────────
 
-export function stripWebp(b: Uint8Array<ArrayBuffer>): BlobPart[] | null {
+function stripWebp(b: Uint8Array<ArrayBuffer>): BlobPart[] | null {
   const riffEnd = 8 + u32le(b, 4);
   if (riffEnd > b.length || riffEnd < 12) throw new Malformed();
   const chunks: Uint8Array<ArrayBuffer>[] = [];

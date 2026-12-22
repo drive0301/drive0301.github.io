@@ -60,7 +60,7 @@ const TAG_BYTES = 16;
  * plain copy is ever written to the site's storage. Larger files need a
  * temporary decrypted copy on disk, deleted again about a minute later.
  */
-export const DECRYPT_IN_MEMORY_MAX_BYTES = 64 * 1024 * 1024;
+const DECRYPT_IN_MEMORY_MAX_BYTES = 64 * 1024 * 1024;
 
 function chunkNonce(index: number): Uint8Array<ArrayBuffer> {
   const iv = new Uint8Array(12);

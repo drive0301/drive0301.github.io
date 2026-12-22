@@ -66,7 +66,7 @@ Phone photos usually contain hidden data: **GPS location**, phone model, date an
 - **Received files** stay inside the app. They are **encrypted** (AES-256-GCM, a new key for every file, kept only in the tab's memory) in the browser's private site storage, or in memory. If the browser crashes, what is left on disk can't be read, and it is deleted on the next visit. A file is decrypted only when you press **Download**: files up to 64 MB in memory only; bigger files into a temporary copy in the browser's storage that is deleted again after a minute. The downloaded file in your Downloads folder is yours to delete.
 - **Network settings**, only if you changed them: whether STUN is on, and a custom server URL. TURN usernames and passwords are never stored.
 - Nothing else. No cookies, no history, no codes, no keys, no shared-pad text.
-- The app writes nothing to the browser's developer console on the live site.
+- The app writes nothing to the browser's developer console on the live site (checked by the end-to-end tests). The browser itself may still add its own notes there, for example when a meeting point can't be reached; no web page can turn those off. They never contain codes, keys, file names or pad text.
 
 **Wipe all** (top right) does everything at once: it ends the connection, destroys all keys, deletes all received and queued files, clears a copied code from the clipboard, removes saved settings and reloads a blank page.
 

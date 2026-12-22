@@ -44,11 +44,44 @@ interface Peer {
   browser: Browser;
   page: Page;
   errors: string[];
+  consoleLog: string[];
 }
 
-/** Each peer is a separate browser process with its own profile. */
-async function openPeer(type: BrowserType, url: string = BASE): Promise<Peer> {
-  const browser = await type.launch();
+/**
+ * Console messages that came from the app itself. The browser adds its own notes
+ * (an unreachable WebSocket or ICE server, Firefox's microtask notice) that no page
+ * can switch off; everything else would be the app writing to the console.
+ */
+const BROWSER_NOTES = [
+  /WebSocket connection to '[^']+' failed/,
+  /can.t establish a connection to the server at wss?:/,
+  /The connection to wss?:\/\/\S+ was interrupted while the page was loading/,
+  /The execution of microtasks on this page was reordered/,
+  /WebRTC: ICE failed/,
+];
+function appConsoleOutput(peer: Peer): string[] {
+  return peer.consoleLog.filter((line) => !BROWSER_NOTES.some((note) => note.test(line)));
+}
+
+/**
+ * Each peer is a separate browser process with its own profile.
+ *
+ * realHostAddresses: browsers hide local IP addresses behind random ".local"
+ * names (mDNS). Between Chrome and Firefox on one Windows machine that lookup
+ * fails about 1 time in 10 even with plain WebRTC and no app code (measured:
+ * 18/20 with mDNS names, 20/20 with real addresses). Real users also have STUN
+ * and the relay, so one failed lookup doesn't stop them; these tests switch
+ * both off, so Chrome ⇄ Firefox tests use real local addresses. Chrome ⇄ Chrome
+ * keeps the ".local" names, so that path stays tested.
+ */
+async function openPeer(type: BrowserType, url: string = BASE, { realHostAddresses = false } = {}): Promise<Peer> {
+  const browser = await type.launch(
+    !realHostAddresses
+      ? {}
+      : type.name() === 'firefox'
+        ? { firefoxUserPrefs: { 'media.peerconnection.ice.obfuscate_host_addresses': false } }
+        : { args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] },
+  );
   const context = await browser.newContext({ acceptDownloads: true });
   // STUN is on by default in the app. The tests switch it off so both browsers
   // connect over this machine only (E2E_STUN=on keeps the default).
@@ -63,12 +96,15 @@ async function openPeer(type: BrowserType, url: string = BASE): Promise<Peer> {
   }
   const page = await context.newPage();
   const errors: string[] = [];
+  /** Every console message of any kind: the live site is meant to write nothing at all. */
+  const consoleLog: string[] = [];
   page.on('console', (m) => {
+    consoleLog.push(`${m.type()}: ${m.text()}`);
     if (m.type() === 'error') errors.push(m.text());
   });
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(url);
-  return { browser, page, errors };
+  return { browser, page, errors, consoleLog };
 }
 
 async function switchToLongCodes(page: Page) {
@@ -143,8 +179,9 @@ for (const [label, typeA, typeB] of pairings()) {
     let b: Peer;
 
     test.beforeEach(async () => {
-      a = await openPeer(typeA);
-      b = await openPeer(typeB);
+      const realHostAddresses = typeA !== typeB;
+      a = await openPeer(typeA, BASE, { realHostAddresses });
+      b = await openPeer(typeB, BASE, { realHostAddresses });
     });
 
     test.afterEach(async ({}, info) => {
@@ -185,6 +222,7 @@ for (const [label, typeA, typeB] of pairings()) {
 
       await expect(a.page.getByTestId('route')).toContainText('Direct');
       expect(a.errors.filter((e) => /Content Security Policy/i.test(e))).toEqual([]);
+      for (const p of [a, b]) expect(appConsoleOutput(p)).toEqual([]);
       expect(b.errors.filter((e) => /Content Security Policy/i.test(e))).toEqual([]);
     });
 
@@ -383,8 +421,9 @@ for (const [label, typeA, typeB] of pairings()) {
     let b: Peer;
 
     test.beforeEach(async () => {
-      a = await openPeer(typeA);
-      b = await openPeer(typeB);
+      const realHostAddresses = typeA !== typeB;
+      a = await openPeer(typeA, BASE, { realHostAddresses });
+      b = await openPeer(typeB, BASE, { realHostAddresses });
     });
 
     test.afterEach(async ({}, info) => {
@@ -430,7 +469,14 @@ for (const [label, typeA, typeB] of pairings()) {
         for (const e of ours) {
           expect(e.kind).toBe(21059);
           expect(e.content).toMatch(/^[A-Za-z0-9_-]+$/);
-          for (const word of ['P2PD1', 'candidate', 'fingerprint', 'sdp', 'ice-ufrag', '192.168', '127.0.0.1']) expect(e.content).not.toContain(word);
+          // The content is random-looking ciphertext. Check the decoded bytes for the markers a
+          // leaked offer or answer would contain. (Searching the text for short words such as
+          // "sdp" was wrong: random base64 letters contain any given 3 letters now and then.)
+          const raw = Buffer.from(e.content, 'base64url').toString('latin1');
+          for (const marker of ['P2PD1', 'a=candidate', 'a=fingerprint', 'ice-ufrag', 'v=0\r\n', 'webrtc-datachannel', '192.168.', '127.0.0.1']) {
+            expect(raw).not.toContain(marker);
+            expect(e.content).not.toContain(marker);
+          }
           expect(e.tags.map((t) => t[0]).sort()).toEqual(['expiration', 'x']);
         }
         // Every message is signed by a fresh one-time key: nothing links them to a device.
@@ -722,8 +768,8 @@ async function typeInPad(page: Page, text: string, at: 'end' | 'start' = 'end') 
 }
 
 test('shared pad: live typing both ways, merging, language, friend cursor, clear and nothing saved', async () => {
-  const a = await openPeer(chromium);
-  const b = await openPeer(firefox);
+  const a = await openPeer(chromium, BASE, { realHostAddresses: true });
+  const b = await openPeer(firefox, BASE, { realHostAddresses: true });
   try {
     // Without a connection the pad works on this device only.
     await openPad(a.page, 'Only on this device');
@@ -818,6 +864,7 @@ test('shared pad: live typing both ways, merging, language, friend cursor, clear
     await expect.poll(() => padText(a.page)).toBe('fresh start');
 
     for (const p of [a, b]) expect(p.errors.filter((e) => /Content Security Policy|Refused to /.test(e))).toEqual([]);
+    for (const p of [a, b]) expect(appConsoleOutput(p)).toEqual([]);
   } finally {
     await a.browser.close();
     await b.browser.close();
@@ -839,9 +886,14 @@ test('shared pad on a phone: touch typing, toolbar and layout fit the screen', a
   await m.goto(BASE);
   const desk = await openPeer(chromium);
   try {
-    // Before connecting the phone can type locally.
+    // Before connecting the phone can type locally. The pad comes first on the pad tab,
+    // fully on the first screen, above the connection card.
     await m.getByTestId('tab-pad').tap();
     await expect(m.getByTestId('pad-status')).toContainText('Only on this device');
+    await expect(m.locator('.pad-card')).toBeInViewport({ ratio: 0.95 });
+    const padTop = (await m.locator('.pad-card').boundingBox())!.y;
+    const connectionTop = (await m.locator('.col-side').boundingBox())!.y;
+    expect(padTop).toBeLessThan(connectionTop);
     await m.locator('[data-testid="pad-editor"] .cm-content').tap();
     await m.keyboard.type('note on my phone');
     await expect.poll(() => padText(m)).toBe('note on my phone');
@@ -866,6 +918,12 @@ test('shared pad on a phone: touch typing, toolbar and layout fit the screen', a
     expect(box && box.width).toBeGreaterThan(300);
     expect(box && box.height).toBeGreaterThan(300);
     for (const id of ['pad-language', 'pad-save', 'pad-clear']) await expect(m.getByTestId(id)).toBeInViewport({ ratio: 0.9 });
+
+    // The Files / Shared pad bar stays on screen while scrolling down the page.
+    await m.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+    await expect(m.getByTestId('tab-files')).toBeInViewport();
+    await m.getByTestId('tab-files').tap();
+    await expect(m.getByTestId('file-input')).toBeAttached();
   } finally {
     await phone.close();
     await desk.browser.close();

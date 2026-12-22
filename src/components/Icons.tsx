@@ -64,12 +64,6 @@ export const ShieldIcon = (p: IconProps) => (
     <path d="m9 12 2 2 4-4" />
   </Icon>
 );
-export const ShieldAlertIcon = (p: IconProps) => (
-  <Icon {...p}>
-    <path d="M12 3 5 6v6c0 4.2 2.9 7.6 7 9 4.1-1.4 7-4.8 7-9V6l-7-3Z" />
-    <path d="M12 8v5M12 16h.01" />
-  </Icon>
-);
 export const SettingsIcon = (p: IconProps) => (
   <Icon {...p}>
     <path d="M4 7h10M18 7h2M4 17h4M12 17h8" />

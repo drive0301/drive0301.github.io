@@ -4,7 +4,8 @@
 
 | Threat | Defence |
 |---|---|
-| Eavesdropping on the network | Two layers of encryption. WebRTC DTLS encrypts all DataChannel traffic with a fresh ECDSA P-256 certificate per connection. Inside it, every message after the safety check is sealed again with AES-256-GCM using keys from a separate ECDH exchange (below). |
+| Eavesdropping on the network | Two layers of encryption. WebRTC DTLS encrypts all DataChannel traffic with a fresh ECDSA P-256 certificate per connection. Inside it, every message after the safety check is sealed again with AES-256-GCM using keys from a separate hybrid ECDH + ML-KEM exchange (below). |
+| "Record now, decrypt later" with a future quantum computer | The inner layer's keys come from P-256 **and** ML-KEM-768 (NIST FIPS 203, post-quantum) together. Breaking P-256 alone, which a large quantum computer could do, is not enough to read recorded traffic. (DTLS itself is not post-quantum; the inner layer is what protects the content.) |
 | A weakness in the browser's DTLS | The inner AES-256-GCM layer keeps file names and contents unreadable even if DTLS were broken. |
 | Traffic analysis of file names and message sizes | Every sealed message is padded to a multiple of 256 bytes; control messages to 1 KiB; every file chunk to the same size; each file's chunk count is padded up with Padmé (≤ 12% extra) using empty filler chunks. |
 | Traffic analysis of timing and volume | Optional constant stream ("Hide when files are sent"): fixed-size sealed messages in fixed time slots in both directions; real data replaces filler. |
@@ -30,15 +31,15 @@ The app therefore runs a short-authentication-string protocol over the DTLS chan
 
 ```
 answerer → offerer   auth-commit  c = SHA-256(label ‖ nonceB ‖ keyB)
-offerer  → answerer  auth-nonce   nonceA, keyA        (32 random bytes, ECDH P-256 public key)
-answerer → offerer   auth-reveal  nonceB, keyB        (offerer checks the commitment)
+offerer  → answerer  auth-nonce   nonceA, keyA, pqKeyA  (32 random bytes, ECDH P-256 public key, ML-KEM-768 public key)
+answerer → offerer   auth-reveal  nonceB, keyB, pqCt    (offerer checks the commitment; pqCt = ML-KEM ciphertext to pqKeyA)
 
 transcript  = SHA-256(label ‖ session id ‖ offerer DTLS fingerprints ‖ answerer DTLS fingerprints
-                      ‖ nonceA ‖ nonceB ‖ keyA ‖ keyB)
+                      ‖ nonceA ‖ nonceB ‖ keyA ‖ keyB ‖ pqKeyA)
 safety code = first 48 bits of SHA-256(label ‖ transcript)  mod 10^8   → "1234 5678"
 ```
 
-(All fields are length-prefixed. keyA and keyB are fresh ECDH P-256 keys made for this connection only.)
+(All fields are length-prefixed. keyA, keyB and pqKeyA are fresh keys made for this connection only. The ML-KEM ciphertext pqCt is deliberately **not** in the safety code: the answerer chooses it after seeing everything else, so putting it in the code would let a cheater retry it until the codes collide. It is bound into the session keys instead, see below.)
 
 - **Bound to the real connection:** the browser aborts DTLS if the peer's certificate does not match the fingerprint in the SDP. So the fingerprints in the code are the ones actually protecting the channel.
 - **A man in the middle gets two different codes:** each half of the split connection has different fingerprints, nonces and ECDH keys. This holds even for an attacker who could somehow relay DTLS untouched and only swap the ECDH keys: the keys are in the transcript, so the codes differ.
@@ -49,15 +50,17 @@ safety code = first 48 bits of SHA-256(label ‖ transcript)  mod 10^8   → "12
 
 ## Second encryption layer (inside DTLS)
 
-`src/auth/safetyCode.ts`, `src/auth/secureChannel.ts`. Only standard Web Crypto primitives are used: ECDH P-256, HKDF-SHA-256 and AES-256-GCM. No home-made cryptography.
+`src/auth/safetyCode.ts`, `src/auth/postQuantum.ts`, `src/auth/secureChannel.ts`. Standard primitives only: ECDH P-256, HKDF-SHA-256 and AES-256-GCM from Web Crypto, and ML-KEM-768 (NIST FIPS 203). No home-made cryptography.
 
-- **Keys:** each side makes a new ECDH P-256 key pair for every connection; the private key is non-extractable. The shared secret goes through HKDF-SHA-256 with the transcript hash as salt, giving two AES-256-GCM keys: one for offerer→answerer, one for answerer→offerer. The keys are non-extractable and only released once **both** people have confirmed the safety code. Because the transcript is what the safety code checks, matching codes prove both sides hold the same keys.
+- **Keys (hybrid, post-quantum):** each side makes a new ECDH P-256 key pair for every connection (private key non-extractable), and the offerer also makes a new ML-KEM-768 key pair. The answerer encapsulates a random secret to the offerer's ML-KEM key; the offerer decapsulates it. Both secrets go into HKDF-SHA-256 together, `IKM = ECDH secret ‖ ML-KEM secret`, with `salt = SHA-256(label ‖ transcript ‖ ML-KEM ciphertext)`, giving two AES-256-GCM keys: one for offerer→answerer, one for answerer→offerer. An attacker needs **both** secrets, so the keys stay safe while either P-256 or ML-KEM is unbroken. The keys are non-extractable and only released once **both** people have confirmed the safety code. Matching codes prove both sides used the same P-256 and ML-KEM public keys; a changed ML-KEM ciphertext only gives the two sides different keys, so the first sealed message fails and the connection closes.
+- **ML-KEM library:** browsers' Web Crypto has no ML-KEM yet, so it comes from [`@noble/post-quantum`](https://github.com/paulmillr/noble-post-quantum) 0.8.0 (pinned exact version, tested against NIST ACVP vectors). It has **not** been independently audited (only by its author). That is acceptable here only because it is used in hybrid mode: even a broken ML-KEM implementation leaves the keys exactly as strong as P-256 alone, which is what the app had before. The ML-KEM public key is validated as FIPS 203 requires, and its secret key and the shared secrets are overwritten with zeros once the session keys exist.
+- **Cost:** under 0.1 s once per connection (measured: about 0.05 s the first time in Chrome and Firefox, 3–4 ms after that), and 2.2 KB more in the handshake. File transfer speed is not affected: files are still encrypted with AES-256-GCM in hardware.
 - **What is sealed:** after the safety check, everything in both directions: file offers (names, sizes, hashes), acknowledgements, cancels and every file chunk. Only the safety-check messages themselves and the final `bye` stay DTLS-only, and they carry no file information.
 - **Message format:** `AES-256-GCM(kind ‖ length ‖ data ‖ zero padding)` with a 128-bit tag. Padding rounds every message up to a multiple of 256 bytes, so exact file-name lengths are not visible from message sizes. (Total transfer volume still shows roughly how big a file is.)
 - **Nonces:** 96 bits = 32 zero bits ‖ 64-bit message counter, per direction. The DataChannel is ordered and reliable, so both sides count in step; a nonce is never reused under one key. A dropped, replayed, reordered, reflected or altered message fails the GCM check and closes the connection at once.
 - **Ordering:** encryption runs in parallel, but sealed messages are handed to the DataChannel strictly in counter order, and incoming messages are decrypted and handled one at a time in arrival order.
 - **Before the check:** binary data or file messages arriving before both confirmations close the connection; so does any unencrypted file message after it.
-- **Forward secrecy:** the ECDH private keys and nonces are dropped as soon as the keys are derived, and the session keys are destroyed on disconnect. A later compromise of either device does not reveal past transfers.
+- **Forward secrecy:** the ECDH and ML-KEM private keys and nonces are dropped as soon as the keys are derived, and the session keys are destroyed on disconnect. A later compromise of either device does not reveal past transfers.
 - **Cost:** about 0.4% extra bytes on 64 KiB chunks. Speed is limited by the network, not by AES-GCM, which browsers run in hardware.
 
 ## Shared pad

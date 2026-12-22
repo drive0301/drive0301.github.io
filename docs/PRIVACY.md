@@ -37,7 +37,7 @@ When you use an 8-character code, both browsers talk to public Nostr relays for 
 
 ## What the network can see, and the "hide when files are sent" option
 
-Everything you send is inside two layers of encryption (DTLS, and AES-256-GCM with keys only the two devices have). On top of that:
+Everything you send is inside two layers of encryption (DTLS, and AES-256-GCM with keys only the two devices have). The inner keys are post-quantum: they come from P-256 and ML-KEM-768 together, so recordings made today can't be opened later with a quantum computer. On top of that:
 
 - **Padding.** Every message is padded, so exact file-name lengths don't show. Each file's chunk count is also padded up (Padmé padding, at most about 12% extra), so the exact file size doesn't show.
 - **"Hide when files are sent"** (on the connected screen). The app keeps a steady stream of same-size encrypted messages in both directions, about 512 KB/s, whether or not a file is moving. Real file data replaces filler, so from outside you can't tell when a file is sent or how big it is, only how long the connection stayed open. It uses about 1.8 GB per hour while connected, so it is off by default. Either person can turn it on, and it then runs in both directions.

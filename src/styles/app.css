@@ -112,45 +112,122 @@ code {
   margin-left: auto;
 }
 
+/* Full width on every screen: the connection column on the left, the work area takes the rest. */
 .layout {
+  --topbar-h: 57px;
+  --gap: 20px;
   flex: 1;
   width: 100%;
-  max-width: 1240px;
-  margin: 0 auto;
-  padding: 24px;
+  padding: var(--gap) 24px;
   display: grid;
-  grid-template-columns: minmax(320px, 400px) minmax(0, 1fr);
-  gap: 20px;
+  grid-template-columns: clamp(320px, 25vw, 420px) minmax(0, 1fr);
+  gap: var(--gap);
   align-items: start;
 }
 
 .col-side {
   position: sticky;
-  top: 76px;
+  top: calc(var(--topbar-h) + var(--gap));
 }
 
 .col-main {
   display: grid;
-  gap: 20px;
+  gap: 16px;
   min-width: 0;
+}
+
+/* Tabs on the left, the security badge on the right. */
+.main-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  min-height: 46px;
+}
+.secure-badge {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgb(52 211 153 / 0.35);
+  background: rgb(52 211 153 / 0.08);
+  color: var(--ok);
+  font-size: 0.82rem;
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+/* Files view: one column, two side by side on wide screens. */
+.files-grid {
+  display: grid;
+  gap: 16px;
+  align-items: start;
+}
+.files-col {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+@media (min-width: 1200px) {
+  .files-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .footer {
   text-align: center;
-  padding: 16px 24px 24px;
+  padding: 8px 24px 20px;
 }
 
 @media (max-width: 860px) {
   .layout {
-    grid-template-columns: 1fr;
+    --gap: 16px;
+    --topbar-h: 53px;
+    grid-template-columns: minmax(0, 1fr);
     padding: 16px;
-    gap: 16px;
   }
   .col-side {
     position: static;
   }
+  /* On phones the Files / Shared pad bar comes first and stays at the top while scrolling. */
   .col-main {
-    gap: 16px;
+    display: contents;
+  }
+  .main-bar {
+    order: -1;
+    position: sticky;
+    top: var(--topbar-h);
+    z-index: 4;
+    margin: -16px -16px 0;
+    padding: 8px 16px;
+    background: rgb(15 18 22 / 0.92);
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--border);
+  }
+  .files-grid,
+  .pad-card,
+  .pad-loading {
+    order: 1;
+  }
+  /* The pad works without a connection, so on the pad tab it comes before the connection card. */
+  .layout-pad .pad-card,
+  .layout-pad .pad-loading {
+    order: 0;
+  }
+  .layout-pad .col-side {
+    order: 2;
+  }
+  .main-tabs {
+    flex: 1;
+  }
+  .main-tab {
+    flex: 1;
+    justify-content: center;
+  }
+  .secure-badge {
+    margin: 0 auto;
   }
   .topbar {
     padding: 10px 16px;
@@ -915,7 +992,6 @@ code {
   display: inline-flex;
   gap: 4px;
   padding: 4px;
-  justify-self: start;
   background: var(--bg-elev);
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -1035,14 +1111,21 @@ code {
   font-weight: 600;
 }
 
+/* The pad fills the screen height on computers; the editor takes all space left in the card. */
+.layout-pad .pad-card {
+  height: calc(100vh - var(--topbar-h) - 2 * var(--gap) - 46px - 16px);
+  height: calc(100dvh - var(--topbar-h) - 2 * var(--gap) - 46px - 16px);
+  min-height: 480px;
+}
+
 /* The editor frame: edge to edge inside the card. */
 .pad-editor {
+  flex: 1;
+  min-height: 320px;
   margin: 0 -20px;
   border-top: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
   background: #11151b;
-  height: min(64vh, 640px);
-  min-height: 320px;
 }
 /* Status bar under the editor. */
 .pad-statusbar {
@@ -1084,11 +1167,17 @@ code {
     animation: none;
   }
 }
-@media (max-width: 520px) {
-  .pad-editor {
-    margin: 0 -20px;
-    height: 58vh;
+@media (max-width: 860px) {
+  .layout-pad .pad-card {
+    height: auto;
+    min-height: 0;
   }
+  .pad-editor {
+    flex: none;
+    height: 62vh;
+  }
+}
+@media (max-width: 520px) {
   .pad-statusbar-end {
     margin-left: 0;
   }

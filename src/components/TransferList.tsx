@@ -4,15 +4,13 @@ import { FINAL_STATUSES, type TransferView } from '../transfer/manager';
 import { fileTypeLabel, FileKindIcon } from './fileKind';
 import { CheckIcon, ClockIcon, DownloadIcon, ShieldIcon, UploadIcon, XIcon } from './Icons';
 
-export function TransferList() {
+export function ActiveTransfers() {
   const session = useSession();
   const controller = useController();
   const active = session.transfers.filter((t) => !FINAL_STATUSES.has(t.status));
-  const history = session.transfers.filter((t) => FINAL_STATUSES.has(t.status)).sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0));
 
   return (
-    <>
-      <section className="card" aria-labelledby="active-title">
+    <section className="card" aria-labelledby="active-title">
         <header className="card-head">
           <UploadIcon />
           <h2 id="active-title">Active transfers</h2>
@@ -27,9 +25,17 @@ export function TransferList() {
             ))}
           </ul>
         )}
-      </section>
+    </section>
+  );
+}
 
-      <section className="card" aria-labelledby="history-title">
+export function TransferHistory() {
+  const session = useSession();
+  const controller = useController();
+  const history = session.transfers.filter((t) => FINAL_STATUSES.has(t.status)).sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0));
+
+  return (
+    <section className="card" aria-labelledby="history-title">
         <header className="card-head">
           <ClockIcon />
           <h2 id="history-title">History</h2>
@@ -49,8 +55,7 @@ export function TransferList() {
             ))}
           </ul>
         )}
-      </section>
-    </>
+    </section>
   );
 }
 

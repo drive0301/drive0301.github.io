@@ -4,6 +4,8 @@ Send files and write together, straight from one browser to another. No accounts
 
 **Live app:** https://git-io403.github.io/
 
+**User guide:** [docs/USER_GUIDE.md](docs/USER_GUIDE.md): how to use it, how it keeps you safe, and how it compares with other tools.
+
 Files travel over an encrypted WebRTC DataChannel between the two browsers. The website is static (GitHub Pages) and never sees your files.
 
 ## How to use it
@@ -24,8 +26,9 @@ STUN is on by default, so devices on different networks and in different countri
 - **Shared pad**: a live code editor for the two of you (line numbers, colours for 15 languages, search, undo, the friend's cursor). The text goes only between your two devices, inside both encryption layers, and is never saved anywhere. Spellcheck, autocorrect, translation and Grammarly are switched off in it, so the browser can't send your text anywhere
 - **Private route**: everything through a relay, like a VPN for this app; your IP address stays hidden from the other person
 - **8-character codes** you can say on a phone call; meeting messages encrypted with a key made from the code
-- Peer authentication with a commit-then-reveal safety number bound to the DTLS fingerprints and an ECDH key exchange
+- Peer authentication with a commit-then-reveal safety number bound to the DTLS fingerprints and a hybrid key exchange
 - Two layers of encryption: DTLS, plus AES-256-GCM on every message (names, chunks, control) with per-connection keys and forward secrecy
+- Post-quantum: the inner layer's keys come from P-256 **and** ML-KEM-768 (NIST FIPS 203) together, so traffic recorded today stays safe from future quantum computers
 - Size hiding: padded messages, same-size chunks, padded chunk counts; optional constant stream that hides **when** files are sent
 - **Remove hidden photo info**: GPS location, camera and dates are stripped from JPEG, PNG and WebP before sending
 - Received files stay inside the app, **encrypted at rest** with a per-file key kept only in memory

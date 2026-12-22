@@ -393,6 +393,7 @@ function Connected({ session }: { session: Snapshot }) {
         <div>
           <dt>Encryption</dt>
           <dd>{encryptionLabel(session.route)}</dd>
+          <dd data-testid="inner-encryption">+ AES-256-GCM · keys from P-256 and ML-KEM-768 (post-quantum)</dd>
         </div>
         <div>
           <dt>Peer identity</dt>

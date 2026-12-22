@@ -1,11 +1,11 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { ConnectionPanel } from './components/ConnectionPanel';
 import { Header } from './components/Header';
-import { FileIcon, PadIcon } from './components/Icons';
+import { FileIcon, LockIcon, PadIcon } from './components/Icons';
 import { NetworkSettingsDialog } from './components/NetworkSettingsDialog';
 import { ReceivedList } from './components/ReceivedList';
 import { SendPanel } from './components/SendPanel';
-import { TransferList } from './components/TransferList';
+import { ActiveTransfers, TransferHistory } from './components/TransferList';
 import { usePadView } from './pad/usePadView';
 import { useSession } from './session/context';
 
@@ -32,18 +32,26 @@ export function App() {
   return (
     <div className="app">
       <Header />
-      <main className="layout">
-        <div className="col-side">
+      <main className={`layout layout-${tab}`}>
+        <aside className="col-side">
           <ConnectionPanel onOpenSettings={() => setSettingsOpen(true)} />
-        </div>
+        </aside>
         <div className="col-main">
-          <MainTabs tab={tab} onChange={setTab} />
+          <div className="main-bar">
+            <MainTabs tab={tab} onChange={setTab} />
+            <SecureBadge />
+          </div>
           {tab === 'files' ? (
-            <>
-              <SendPanel />
-              <TransferList />
-              <ReceivedList />
-            </>
+            <div className="files-grid">
+              <div className="files-col">
+                <SendPanel />
+                <ActiveTransfers />
+              </div>
+              <div className="files-col">
+                <ReceivedList />
+                <TransferHistory />
+              </div>
+            </div>
           ) : (
             <Suspense fallback={<section className="card pad-card pad-loading small muted">Loading the editor…</section>}>
               <SharedPad />
@@ -64,6 +72,18 @@ export function App() {
       </footer>
       <NetworkSettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </div>
+  );
+}
+
+/** Shown once the safety code is confirmed: what protects everything on this page. */
+function SecureBadge() {
+  const session = useSession();
+  if (session.phase !== 'connected') return null;
+  return (
+    <span className="secure-badge" title="AES-256-GCM inside DTLS · keys from P-256 and ML-KEM-768 together" data-testid="secure-badge">
+      <LockIcon size={14} />
+      End-to-end encrypted · post-quantum
+    </span>
   );
 }
 

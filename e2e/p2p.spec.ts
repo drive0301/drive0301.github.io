@@ -105,9 +105,15 @@ async function confirmBoth(a: Page, b: Page) {
   await a.getByTestId('confirm-code').click();
   await expect(a.getByTestId('waiting-peer-confirm')).toBeVisible();
   await expect(a.getByTestId('status-pill')).not.toContainText('verified');
+  await expect(a.getByTestId('secure-badge')).toHaveCount(0);
   await b.getByTestId('confirm-code').click();
   await expect(a.getByTestId('status-pill')).toHaveText('Connected · verified');
   await expect(b.getByTestId('status-pill')).toHaveText('Connected · verified');
+  // The hybrid post-quantum key exchange ran on both sides (the handshake would have failed otherwise).
+  for (const page of [a, b]) {
+    await expect(page.getByTestId('secure-badge')).toHaveText('End-to-end encrypted · post-quantum');
+    await expect(page.getByTestId('inner-encryption')).toContainText('ML-KEM-768');
+  }
 }
 
 async function sendFiles(from: Page, files: string[]) {
